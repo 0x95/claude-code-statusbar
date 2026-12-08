@@ -12,12 +12,12 @@ const MODE = {
   props: { modes: [] },
 } as const
 
-const statusLine = (text: string | null, isWorking = false) => ({
+const statusLine = (text: string | null, isWorking = false, columns = 80) => ({
   plugin: 'statusbar',
   component: 'StatusLine',
   requestId: 'site:status-line',
   surface: 'terminal',
-  props: { text, isManaged: false, isWorking, maxRows: 1, columns: 80 },
+  props: { text, isManaged: false, isWorking, maxRows: 1, columns },
 })
 
 const reduced = { motion: false }
@@ -231,6 +231,46 @@ test('a model without effort, and a context not measured yet', async ($, on) => 
   expect(await ui.find({ type: 'Text', text: /^–\/200k$/ })).toBeTruthy()
   await ui.unmount()
   await line.unmount()
+})
+
+test('the session title is drawn over the hint line, the rest is read', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  const line = await $.ui.mount(
+    statusLine('Opus 5.5\thigh\tFix the\u0007 footer   layout\t/home/me/code/app', false, 200) as any,
+  )
+  expect(await line.keepsBeneath()).toBe(false)
+  expect(await line.find({ type: 'Text', text: /^Fix the footer layout$/ })).toBeTruthy()
+  expect((await line.find({ type: 'Text', text: /^~\/code\/app$/ }))?.props.dimColor).toBe(true)
+  expect(await line.find({ type: 'Text', text: /^ • $/ })).toBeTruthy()
+  await clock.settle()
+  const ui = await $.ui.mount(MODE as any)
+  expect(await ui.find({ type: 'Text', text: /^Opus 5\.5$/ })).toBeTruthy()
+  await ui.unmount()
+  await line.unmount()
+
+  const none = await $.ui.mount(statusLine('Opus 5.5\thigh\t-') as any)
+  expect(await none.find({ type: 'Text' })).toBeFalsy()
+  await none.unmount()
+})
+
+test('the title and the folder take the room beside the right column', async ($, on) => {
+  engine(on, new Map(), [])
+  // nothing on the right yet: the room is the footer less a margin of 6
+  await (await $.ui.mount(MODE as any)).unmount()
+  const drawn = async (text: string, columns: number) => {
+    const ui = await $.ui.mount(statusLine(`Opus 5.5\thigh\t${text}`, false, columns) as any)
+    const all = (await ui.find({ type: 'Text' }))?.text
+    await ui.unmount()
+    return all
+  }
+  const deep = 'Title\t/home/me/Development/.config/projects/statusbar'
+  expect(await drawn(deep, 200)).toBe('Title • ~/Development/.config/projects/statusbar')
+  // 30 to fill: the folders between cut to a letter
+  expect(await drawn(deep, 36)).toBe('Title • ~/D/.c/p/statusbar')
+  // 22: only the last folder
+  expect(await drawn(deep, 28)).toBe('Title • …/statusbar')
+  expect(await drawn('-\t/srv/app', 40)).toBe('/srv/app')
+  expect(await drawn('word '.repeat(20), 40)).toBe(`${'word '.repeat(6)}wor…`)
 })
 
 test("another command's status line is drawn as Claude Code draws it", async ($, on) => {

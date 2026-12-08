@@ -1,6 +1,6 @@
 # claude-code-statusbar
 
-A small [Claude Code](https://code.claude.com) mod that puts useful info in the prompt footer instead of leaving it empty: the model, its effort, how full the context is (against the auto-compact window, if you set one with `/autocompact`), and your plan's 5-hour and weekly limits.
+A small [Claude Code](https://code.claude.com) mod that puts useful info in the prompt footer instead of leaving it empty: the session's title (as the terminal tab shows it) and folder, the model, its effort, how full the context is (against the auto-compact window, if you set one with `/autocompact`), and your plan's 5-hour and weekly limits.
 
 ![screenshot](docs/screenshot.png)
 
@@ -17,7 +17,7 @@ Install the Claude Code mod from https://github.com/0x95/claude-code-statusbar:
 3. In the same file, set "statusLine" to:
    {
      "type": "command",
-     "command": "jq -j '(.model.display_name // .model.id), \"\\t\", (.effort.level // \"-\")'",
+     "command": "jq -j '(.model.display_name // .model.id), \"\\t\", (.effort.level // \"-\"), \"\\t\", (.session_name // \"-\" | gsub(\"[[:space:]]+\"; \" \")), \"\\t\", (.workspace.current_dir // .cwd // \"-\" | gsub(\"[[:cntrl:]]\"; \" \"))'",
      "padding": 0
    }
 4. Make sure jq is installed, then run `claude plugin validate` on the clone.
@@ -25,7 +25,7 @@ Install the Claude Code mod from https://github.com/0x95/claude-code-statusbar:
 
 Then restart Claude Code. Needs `jq`.
 
-The status line is how the mod learns the effort: Claude Code reruns it whenever the effort changes, and the mod has no other way to read it. The mod hides its output.
+The status line is how the mod learns the effort, the session's title and its folder: Claude Code reruns it whenever one changes, and the mod has no other way to read them. The mod draws only the title and the folder from it.
 
 ## Options
 

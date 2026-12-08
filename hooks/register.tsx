@@ -3,22 +3,28 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import type { ContextFill, Limits, Status, Window } from '../types'
 
-// Fills the empty right of the prompt footer with two rows:
+// Fills the empty footer: the session's title on the left, two rows on the
+// right:
 //
-//                                  Opus 5.5 xhigh   242k/400k
+//   Fix footer layout • ~/.config/sketchybar        Opus 5.5 xhigh   242k/400k
 //   ⏵⏵ auto mode on   5h ━━━━━━━━━━ 17%  19:02   7d ━━━━━━━━━━ 11%  Fri 10:00
 //
-// Both are drawn at the `SessionMode` site, the footer's right column, which
+// The title and the folder are drawn in the status line's row, over the hint
+// line, a bullet between them. The two
+// rows are drawn at the `SessionMode` site, the footer's right column, which
 // stands beside the status line's row and the hint line, top-aligned.
 //
 // The model and its effort come from the status line, the one place Claude
 // Code hands out the session's effort before a request (the mod API has no
 // such read). It reruns the status line command the moment the effort, the
 // model or the mode changes, and after each response, passing it the level
-// the next request will carry. The command (see the README),
-//   jq -j '(.model.display_name // .model.id), "\t", (.effort.level // "-")'
-// prints "Opus 5.5<TAB>xhigh" ("-" for a model without effort); the mod reads
-// it and draws nothing there. Any other output is drawn as Claude Code would.
+// the next request will carry. The command (see the README) prints
+// "Opus 5.5<TAB>xhigh<TAB>Fix footer layout<TAB>/Users/me/project": the
+// effort "-" for a model without one, the session's title ("-" for none), the
+// one the terminal's tab shows: its /rename name, else the title Claude Code
+// gave it, and the folder the session works in (rerun on /cd too). The mod
+// draws only the title and the folder there; any other output is drawn as
+// Claude Code would. Shorter outputs (no folder, no title) are read too.
 //
 // The context fill and the limits are Claude Code's own measurements
 // (`session.measure`), pushed with no process started; the fill is drawn
@@ -42,19 +48,74 @@ const frame = atom({ plugin: 'statusbar', key: 'frame' } as const, -1)
 // ---------------------------------------------------------------------------
 // Model and effort
 
-// "Opus 5.5\txhigh" -> the model and its effort; null for any other output
+type Line = Status & { title: string | null; folder: string | null }
+
+// One line of the person's or a model's words: no control characters
+const oneLine = (text: string) =>
+  text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+const orNull = (text: string) => (text === '' || text === '-' ? null : text)
+
+// "Opus 5.5\txhigh\tFix footer layout\t/Users/me/project" -> the model, its
+// effort, the session's title and folder; null for any other output
 // (another command's), which Claude Code then draws as it is
-function parseStatus(text: string | null): Status | null {
+function parseStatus(text: string | null): Line | null {
   const m =
-    text === null ? null : /^([^\t\n]+)\t(low|medium|high|xhigh|max|-)$/.exec(text)
+    text === null
+      ? null
+      : /^([^\t\n]+)\t(low|medium|high|xhigh|max|-)(?:\t([^\t\n]*)(?:\t([^\t\n]*))?)?$/.exec(
+          text,
+        )
   if (m === null) return null
-  const [, name = '', level = '-'] = m
+  const [, name = '', level = '-', title = '-', folder = '-'] = m
   return {
     // "Opus 5.5 (1M context)": the window is drawn beside it
     model: name.replace(/\s*\([^)]*context\)$/i, '').trim(),
     effort: level === '-' ? null : level,
+    title: orNull(oneLine(title)),
+    folder: orNull(oneLine(folder)),
   }
 }
+
+// Cut to `max` characters, with an ellipsis
+function clip(text: string, max: number): string {
+  const chars = [...text]
+  return chars.length <= max ? text : `${chars.slice(0, max - 1).join('').trimEnd()}…`
+}
+
+// "/Users/me/.config/sketchybar" -> "~/.config/sketchybar"; past `max`, the
+// folders between the first and the last cut to their first letter
+// ("~/D/C/claude-code-statusbar"), then only the last ("…/claude-code-statusbar")
+function shortPath(path: string, home: string | null, max: number): string {
+  const tilde =
+    home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path
+  if ([...tilde].length <= max) return tilde
+  const parts = tilde.split('/')
+  if (parts.length > 2) {
+    const short = parts
+      .map((part, i) =>
+        i === 0 || i === parts.length - 1 ? part : [...part].slice(0, part.startsWith('.') ? 2 : 1).join(''),
+      )
+      .join('/')
+    if ([...short].length <= max) return short
+  }
+  return clip(`…/${parts[parts.length - 1] ?? tilde}`, max)
+}
+
+let homeDir: Promise<string | null> | undefined
+const homeOf = ($: Engine) =>
+  (homeDir ??= $.env.get('HOME').then(
+    h => h ?? null,
+    () => null,
+  ))
+
+const GAP = '   '
+// Between the title and the folder
+const SEP = ' • '
+// The footer's right column, as wide as it last drew (in columns): the title
+// and the folder take what is left beside it, less a margin
+let rightWidth = 64
+const MARGIN = 6
+const width = (text: string) => [...text].length
 
 // The effort label as the /effort picker draws a chosen level: low, medium
 // and high in a theme colour; xhigh in autoAccept with a lighter glint
@@ -364,8 +425,10 @@ export const register: Register = (on, options) => {
     return result
   })
 
-  // The status line: read, not shown. Its row stays (fullscreen keeps one
-  // for a command), the footer's right column draws beside it.
+  // The status line: read, and only the session's title and folder shown,
+  // over the hint line. Its row stays even without them (fullscreen keeps one
+  // for a command); the footer's right column draws beside it. Together at
+  // most a third of the footer, so that column stays beside it.
   on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
     const read_ =
       e.surface === 'terminal' && !e.props.isManaged ? parseStatus(e.props.text) : null
@@ -383,11 +446,34 @@ export const register: Register = (on, options) => {
         })
       }
       seenModel = read_.model
+      const shown: Status = { model: read_.model, effort: read_.effort }
       // a drawing writes no state: after it
-      $.clock.after(0, () => void update($, status, () => read_))
+      $.clock.after(0, () => void update($, status, () => shown))
     }
-    const { Box } = $.ui.resolve(e)
-    return <Box />
+    const { Box, Text } = $.ui.resolve(e)
+    if (read_.title === null && read_.folder === null) return <Box />
+    const room = Math.max(12, e.props.columns - rightWidth - MARGIN)
+    const home = await homeOf($)
+    // Both whole when they fit; else the folder keeps at least half the room
+    // (shortened), the title the rest
+    const wanted = read_.title === null ? 0 : width(read_.title) + SEP.length
+    const folder =
+      read_.folder === null
+        ? null
+        : shortPath(read_.folder, home, Math.max(Math.floor(room / 2), room - wanted))
+    const title =
+      read_.title === null
+        ? null
+        : clip(read_.title, Math.max(8, room - (folder === null ? 0 : width(folder) + SEP.length)))
+    return (
+      <Box>
+        <Text wrap="truncate-end">
+          {title !== null && <Text color="#c8c8c8">{title}</Text>}
+          {title !== null && folder !== null && <Text dimColor>{SEP}</Text>}
+          {folder !== null && <Text dimColor>{folder}</Text>}
+        </Text>
+      </Box>
+    )
   })
 
   // The footer's right column, two rows, then the engine's own mode labels
@@ -397,7 +483,10 @@ export const register: Register = (on, options) => {
     if (e.surface !== 'terminal') return next(e)
     const current = await read($, limits)
     const shown = await read($, status)
-    if (current === null && shown === null) return next(e)
+    if (current === null && shown === null) {
+      rightWidth = e.props.modes.reduce((sum, m) => sum + GAP.length + width(m), 0)
+      return next(e)
+    }
     const fill = await read($, context)
     const { Box, Text } = $.ui.resolve(e)
     const now = (await $.clock.now()) / 1000
@@ -435,6 +524,8 @@ export const register: Register = (on, options) => {
       )
     }
 
+    const contextText = (c: ContextFill) =>
+      `${c.tokens === null ? '–' : compact(c.tokens)}/${compact(c.window)}`
     const contextLabel = (c: ContextFill) => {
       const max = `/${compact(c.window)}`
       if (c.tokens === null) return <Text dimColor>{`–${max}`}</Text>
@@ -470,6 +561,30 @@ export const register: Register = (on, options) => {
       part('7d', current?.sevenDay ?? null, true),
     ].filter(p => p !== null)
     const engine = await next(e)
+
+    // How wide this draws, for the title beside it (StatusLine)
+    const partWidth = (w: Window | null, withDay: boolean) => {
+      if (w === null) return -GAP.length
+      const isReset = w.resetsAt !== null && w.resetsAt <= now
+      const used = isReset ? 0 : w.used
+      const reset = !isReset && w.resetsAt !== null ? 2 + width(resetLabel(w.resetsAt, withDay)) : 0
+      return 3 + BAR + width(` ${used}%`) + reset
+    }
+    const top =
+      shown === null
+        ? 0
+        : width(shown.model) +
+          (shown.effort === null ? 0 : 1 + width(shown.effort)) +
+          (fill === null ? 0 : GAP.length + width(contextText(fill)))
+    const modes = e.props.modes.reduce((sum, m) => sum + GAP.length + width(m), 0)
+    const bottom =
+      bars.length === 0
+        ? modes
+        : partWidth(current?.fiveHour ?? null, false) +
+          GAP.length +
+          partWidth(current?.sevenDay ?? null, true) +
+          modes
+    rightWidth = Math.max(top, bottom)
 
     return (
       <Box flexDirection="column" alignItems="flex-end">
