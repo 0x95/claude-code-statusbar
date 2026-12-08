@@ -299,6 +299,19 @@ test('the title and the folder take the room beside the right column', async ($,
   expect(await drawn('word '.repeat(20), 40)).toBe(`${'word '.repeat(6)}wor…`)
 })
 
+for (const [options, drawn] of [
+  [{ showTitle: false }, '~/code/app'],
+  [{ showFolder: false }, 'Fix it'],
+  [{ showTitle: false, showFolder: false }, undefined],
+] as const) {
+  test(`${JSON.stringify(options)}: ${drawn ?? 'nothing'} on the left`, { options }, async ($, on) => {
+    engine(on, new Map(), [])
+    const ui = await $.ui.mount(statusLine('Opus 5.5\thigh\tFix it\t/home/me/code/app', false, 200) as any)
+    expect((await ui.find({ type: 'Text' }))?.text).toBe(drawn)
+    await ui.unmount()
+  })
+}
+
 test("another command's status line is drawn as Claude Code draws it", async ($, on) => {
   engine(on, new Map(), [])
   on('ui.render', ($: any, e: any) => {

@@ -37,6 +37,20 @@
       "description": "Draw the model's name in its family's colour (Haiku, Sonnet, Opus, Fable); false: all grey.",
       "required": false,
       "default": true
+    },
+    "showTitle": {
+      "type": "boolean",
+      "title": "Session title",
+      "description": "Show the session's title (as the terminal tab shows it) on the left of the footer.",
+      "required": false,
+      "default": true
+    },
+    "showFolder": {
+      "type": "boolean",
+      "title": "Folder",
+      "description": "Show the folder the session works in on the left of the footer.",
+      "required": false,
+      "default": true
     }
   }
 }

@@ -128,6 +128,9 @@ const MODEL_COLOR: ReadonlyArray<readonly [RegExp, string]> = [
 ]
 // Option `modelColors`: false draws every model grey
 let isModelColored = true
+// Options `showTitle`, `showFolder`: false leaves either out of the left
+let isTitleShown = true
+let isFolderShown = true
 const modelColor = (model: string) =>
   (isModelColored ? MODEL_COLOR.find(([family]) => family.test(model))?.[1] : undefined) ?? PLAIN
 
@@ -293,7 +296,9 @@ type Options = {
   exportFile: string
   exportCommand: string
   contextWindow: string
-  modelColors: boolean | string
+  modelColors: boolean
+  showTitle: boolean
+  showFolder: boolean
 }
 
 function windowOfJson(value: unknown): Window | null {
@@ -379,9 +384,14 @@ export const register: Register = (on, options) => {
     exportCommand = '',
     contextWindow = 'live',
     modelColors = true,
+    showTitle = true,
+    showFolder = true,
   } = options as Partial<Options>
   isLiveWindow = contextWindow.trim().toLowerCase() !== 'startup'
-  isModelColored = modelColors !== false && String(modelColors).trim().toLowerCase() !== 'false'
+  // booleans: Claude Code refuses any other value for them
+  isModelColored = modelColors !== false
+  isTitleShown = showTitle !== false
+  isFolderShown = showFolder !== false
 
   // A fresh session shows the last known limits until its first report, and
   // the context its transcript left. Run again on every reload of the mod.
@@ -475,20 +485,22 @@ export const register: Register = (on, options) => {
       $.clock.after(0, () => void update($, status, () => shown))
     }
     const { Box, Text } = $.ui.resolve(e)
-    if (read_.title === null && read_.folder === null) return <Box />
+    const fullTitle = isTitleShown ? read_.title : null
+    const fullFolder = isFolderShown ? read_.folder : null
+    if (fullTitle === null && fullFolder === null) return <Box />
     const room = Math.max(12, e.props.columns - rightWidth - MARGIN)
     const home = await homeOf($)
     // Both whole when they fit; else the folder keeps at least half the room
     // (shortened), the title the rest
-    const wanted = read_.title === null ? 0 : width(read_.title) + SEP.length
+    const wanted = fullTitle === null ? 0 : width(fullTitle) + SEP.length
     const folder =
-      read_.folder === null
+      fullFolder === null
         ? null
-        : shortPath(read_.folder, home, Math.max(Math.floor(room / 2), room - wanted))
+        : shortPath(fullFolder, home, Math.max(Math.floor(room / 2), room - wanted))
     const title =
-      read_.title === null
+      fullTitle === null
         ? null
-        : clip(read_.title, Math.max(8, room - (folder === null ? 0 : width(folder) + SEP.length)))
+        : clip(fullTitle, Math.max(8, room - (folder === null ? 0 : width(folder) + SEP.length)))
     return (
       <Box>
         <Text wrap="truncate-end">
