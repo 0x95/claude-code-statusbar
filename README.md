@@ -6,6 +6,9 @@ A small [Claude Code](https://code.claude.com) mod that puts useful info in the 
 
 ## Install
 
+> [!WARNING]
+> Don't paste install prompts from the internet into an AI agent without reading them first, this one included. They run with your permissions. Read the prompt and the mod's code ([`hooks/register.tsx`](hooks/register.tsx), one file), or at least tell Claude to show you every command and change before it makes it.
+
 Paste this into Claude Code:
 
 ```text
