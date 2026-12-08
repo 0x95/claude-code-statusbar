@@ -30,6 +30,13 @@
       "description": "When to look up the auto-compact window the context is drawn against: \"live\" after every response (about 10 ms), \"startup\" at the start and on a model change (an /autocompact in between shows after a restart or /reload-plugins).",
       "required": false,
       "default": "live"
+    },
+    "modelColors": {
+      "type": "boolean",
+      "title": "Model colours",
+      "description": "Draw the model's name in its family's colour (Haiku, Sonnet, Opus, Fable); false: all grey.",
+      "required": false,
+      "default": true
     }
   }
 }

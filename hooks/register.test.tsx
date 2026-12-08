@@ -221,6 +221,32 @@ test('live: the compaction window is asked after every response', async ($, on) 
   expect(compaction.asked).toBe(2)
 })
 
+test('the model is drawn in its family colour, an unknown one grey', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  for (const [text, model, color] of [
+    ['Opus 5.5\thigh', /^Opus 5\.5$/, '#d97757'],
+    ['Fable 5.2\thigh', /^Fable 5\.2$/, '#c4553a'],
+    ['Sonnet 5.5\thigh', /^Sonnet 5\.5$/, '#e3a983'],
+    ['claude-haiku-5-5\t-', /^claude-haiku-5-5$/, '#e8cfb8'],
+    ['Lyric 6\thigh', /^Lyric 6$/, '#c8c8c8'],
+  ] as const) {
+    const line = await feed($, clock, text)
+    const ui = await $.ui.mount(MODE as any)
+    expect((await ui.find({ type: 'Text', text: model }))?.props.color).toBe(color)
+    await ui.unmount()
+    await line.unmount()
+  }
+})
+
+test('modelColors false: every model grey', { options: { modelColors: false } }, async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  const line = await feed($, clock, 'Opus 5.5\thigh')
+  const ui = await $.ui.mount(MODE as any)
+  expect((await ui.find({ type: 'Text', text: /^Opus 5\.5$/ }))?.props.color).toBe('#c8c8c8')
+  await ui.unmount()
+  await line.unmount()
+})
+
 test('a model without effort, and a context not measured yet', async ($, on) => {
   const clock = engine(on, new Map(), [])
   await ($.session as any).measure(measure([], { window: 200_000 }))

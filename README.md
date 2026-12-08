@@ -34,6 +34,7 @@ Set in `~/.claude/settings.json`, under `pluginConfigs.statusbar.options`:
 | Option | Default | Description |
 |---|---|---|
 | `contextWindow` | `"live"` | When to look up the auto-compact window the context is drawn against. `"live"`: after every response (about 10 ms). `"startup"`: when the session starts and when the model changes, so an `/autocompact` in between shows after a restart or `/reload-plugins`. |
+| `modelColors` | `true` | Draw the model's name in its family's colour: Haiku sand, Sonnet peach, Opus clay, Fable terracotta; any other model grey. `false`: all grey. |
 | `exportFile` | `""` | See [Export](#export). |
 | `exportCommand` | `""` | See [Export](#export). |
 

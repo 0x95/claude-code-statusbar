@@ -117,6 +117,20 @@ let rightWidth = 64
 const MARGIN = 6
 const width = (text: string) => [...text].length
 
+// The model's name in its family's shade of Claude's clay, pale to deep with
+// the tier; a family not listed here (a new one) stays grey
+const PLAIN = '#c8c8c8'
+const MODEL_COLOR: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bhaiku\b/i, '#e8cfb8'], // sand
+  [/\bsonnet\b/i, '#e3a983'], // peach
+  [/\bopus\b/i, '#d97757'], // clay
+  [/\bfable\b/i, '#c4553a'], // terracotta
+]
+// Option `modelColors`: false draws every model grey
+let isModelColored = true
+const modelColor = (model: string) =>
+  (isModelColored ? MODEL_COLOR.find(([family]) => family.test(model))?.[1] : undefined) ?? PLAIN
+
 // The effort label as the /effort picker draws a chosen level: low, medium
 // and high in a theme colour; xhigh in autoAccept with a lighter glint
 // sweeping across it; max in rainbow letters that move. The two animations
@@ -275,7 +289,12 @@ function resetLabel(epoch: number, withDay: boolean): string {
   return withDay ? `${DAYS[d.getDay()]} ${time}` : time
 }
 
-type Options = { exportFile: string; exportCommand: string; contextWindow: string }
+type Options = {
+  exportFile: string
+  exportCommand: string
+  contextWindow: string
+  modelColors: boolean | string
+}
 
 function windowOfJson(value: unknown): Window | null {
   if (value === null || typeof value !== 'object') return null
@@ -355,9 +374,14 @@ async function refreshFromShared($: Engine): Promise<void> {
 }
 
 export const register: Register = (on, options) => {
-  const { exportFile = '', exportCommand = '', contextWindow = 'live' } =
-    options as Partial<Options>
+  const {
+    exportFile = '',
+    exportCommand = '',
+    contextWindow = 'live',
+    modelColors = true,
+  } = options as Partial<Options>
   isLiveWindow = contextWindow.trim().toLowerCase() !== 'startup'
+  isModelColored = modelColors !== false && String(modelColors).trim().toLowerCase() !== 'false'
 
   // A fresh session shows the last known limits until its first report, and
   // the context its transcript left. Run again on every reload of the mod.
@@ -468,7 +492,7 @@ export const register: Register = (on, options) => {
     return (
       <Box>
         <Text wrap="truncate-end">
-          {title !== null && <Text color="#c8c8c8">{title}</Text>}
+          {title !== null && <Text color={PLAIN}>{title}</Text>}
           {title !== null && folder !== null && <Text dimColor>{SEP}</Text>}
           {folder !== null && <Text dimColor>{folder}</Text>}
         </Text>
@@ -590,7 +614,7 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column" alignItems="flex-end">
         {shown !== null && (
           <Box flexDirection="row">
-            <Text color="#c8c8c8">{shown.model}</Text>
+            <Text color={modelColor(shown.model)}>{shown.model}</Text>
             {shown.effort !== null && <Text> </Text>}
             {shown.effort !== null && effortLabel(shown.effort)}
             {fill !== null && <Text>{'   '}</Text>}
