@@ -19,7 +19,10 @@ export type ContextFill = {
    * response of the live window (a fresh or just compacted session).
    */
   tokens: number | null
-  /** The model's context window, in tokens. */
+  /**
+   * The window compaction starts at, in tokens: the model's context window,
+   * or the smaller one set with /autocompact.
+   */
   window: number
 }
 

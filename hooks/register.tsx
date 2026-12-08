@@ -5,7 +5,7 @@ import type { ContextFill, Limits, Status, Window } from '../types'
 
 // Fills the empty right of the prompt footer with two rows:
 //
-//                                    Opus 5.5 xhigh   242k/1m
+//                                  Opus 5.5 xhigh   242k/400k
 //   ⏵⏵ auto mode on   5h ━━━━━━━━━━ 17%  19:02   7d ━━━━━━━━━━ 11%  Fri 10:00
 //
 // Both are drawn at the `SessionMode` site, the footer's right column, which
@@ -21,7 +21,8 @@ import type { ContextFill, Limits, Status, Window } from '../types'
 // it and draws nothing there. Any other output is drawn as Claude Code would.
 //
 // The context fill and the limits are Claude Code's own measurements
-// (`session.measure`), pushed with no process started. The limits are the
+// (`session.measure`), pushed with no process started; the fill is drawn
+// against the window compaction starts at. The limits are the
 // account's: every session writes the last report to a file in the plugin's
 // data folder, and an idle session takes up what the others reported within
 // a minute. The same JSON can be exported to a file of the user's and a
@@ -87,6 +88,7 @@ let isTickerWanted = false
 let animatedEffort = ''
 let writtenFrame = Number.NaN
 let writtenStatus = '' // the status last handed to the footer
+let seenModel = '' // the model it named
 // A turn whose end never came (it should always come) stops animating anyway
 const ANIMATION_CAP_MS = 30 * 60 * 1000
 
@@ -141,14 +143,46 @@ function compact(n: number): string {
   return `${+(n / 1_000_000).toFixed(1)}m`
 }
 
+// The window compaction starts at: the model's, or the smaller one set with
+// /autocompact. Only the context breakdown has it; its local estimate
+// ('summary', no token-count API call) took 7-11 ms at 120k tokens.
+// Option `contextWindow`: "live" (default) asks after every response,
+// "startup" when the session starts and when the model changes, so an
+// /autocompact in between shows after a restart or /reload-plugins.
+let isLiveWindow = true
+// The answer last asked: tokens, null for none (the model's own window),
+// undefined until asked (or when the asking failed)
+let compactAt: number | null | undefined
+
+async function askCompaction($: Engine): Promise<void> {
+  const usage = await $.session.usage({ breakdown: 'summary' }).catch(() => null)
+  const breakdown = usage?.context.breakdown
+  if (breakdown === undefined) {
+    compactAt = undefined
+    return
+  }
+  const at = breakdown.rawMaxTokens
+  compactAt = typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : null
+}
+
 async function setContext(
   $: Engine,
   measured: { tokens?: number; window: number },
 ): Promise<void> {
-  const fill: ContextFill = { tokens: measured.tokens ?? null, window: measured.window }
+  if (isLiveWindow || compactAt === undefined) await askCompaction($)
+  const fill: ContextFill = {
+    tokens: measured.tokens ?? null,
+    window: compactAt != null && compactAt < measured.window ? compactAt : measured.window,
+  }
   const old = await read($, context)
   if (old?.tokens === fill.tokens && old.window === fill.window) return
   await update($, context, () => fill)
+}
+
+// The context as the status line has it now (no measuring: 0-1 ms)
+async function refreshContext($: Engine): Promise<void> {
+  const now = await $.session.usage().catch(() => null)
+  if (now !== null) await setContext($, now.context)
 }
 
 // ---------------------------------------------------------------------------
@@ -180,7 +214,7 @@ function resetLabel(epoch: number, withDay: boolean): string {
   return withDay ? `${DAYS[d.getDay()]} ${time}` : time
 }
 
-type Options = { exportFile: string; exportCommand: string }
+type Options = { exportFile: string; exportCommand: string; contextWindow: string }
 
 function windowOfJson(value: unknown): Window | null {
   if (value === null || typeof value !== 'object') return null
@@ -260,14 +294,17 @@ async function refreshFromShared($: Engine): Promise<void> {
 }
 
 export const register: Register = (on, options) => {
-  const { exportFile = '', exportCommand = '' } = options as Partial<Options>
+  const { exportFile = '', exportCommand = '', contextWindow = 'live' } =
+    options as Partial<Options>
+  isLiveWindow = contextWindow.trim().toLowerCase() !== 'startup'
 
   // A fresh session shows the last known limits until its first report, and
   // the context its transcript left. Run again on every reload of the mod.
   on('session.start', async ($, e, next) => {
     const result = await next(e)
-    const now = await $.session.usage().catch(() => null)
-    if (now !== null) await setContext($, now.context)
+    compactAt = undefined
+    seenModel = ''
+    await refreshContext($)
     sharedSeenMtime = 0
     await refreshFromShared($)
     // A reload stops the timers of the code it replaces
@@ -337,6 +374,15 @@ export const register: Register = (on, options) => {
     const key = `${read_.model}\t${read_.effort}`
     if (key !== writtenStatus) {
       writtenStatus = key
+      // Another model: another window and compaction window, asked at once
+      // rather than after the next response
+      if (seenModel !== '' && read_.model !== seenModel) {
+        $.clock.after(0, () => {
+          compactAt = undefined
+          void refreshContext($)
+        })
+      }
+      seenModel = read_.model
       // a drawing writes no state: after it
       $.clock.after(0, () => void update($, status, () => read_))
     }

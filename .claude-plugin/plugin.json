@@ -1,6 +1,9 @@
 {
   "name": "statusbar",
-  "author": { "name": "0x95", "url": "https://github.com/0x95" },
+  "author": {
+    "name": "0x95",
+    "url": "https://github.com/0x95"
+  },
   "repository": "https://github.com/0x95/claude-code-statusbar",
   "version": "1.0.0",
   "description": "Fills the empty right of Claude Code's prompt footer: model, live effort, context fill and plan limits",
@@ -20,6 +23,13 @@
       "description": "Run with /bin/sh whenever a limit changes, e.g. to refresh a status bar. Empty: off.",
       "required": false,
       "default": ""
+    },
+    "contextWindow": {
+      "type": "string",
+      "title": "Context window",
+      "description": "When to look up the auto-compact window the context is drawn against: \"live\" after every response (about 10 ms), \"startup\" at the start and on a model change (an /autocompact in between shows after a restart or /reload-plugins).",
+      "required": false,
+      "default": "live"
     }
   }
 }

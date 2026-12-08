@@ -21,6 +21,7 @@ const statusLine = (text: string | null, isWorking = false) => ({
 })
 
 const reduced = { motion: false }
+const compaction = { at: undefined as number | undefined, asked: 0 } // /autocompact
 const SHARED = '/data/limits.json'
 const at = (s: number) => new Date(s * 1000).toISOString()
 const json = (five: unknown, seven: unknown, updated = NOW) =>
@@ -28,6 +29,8 @@ const json = (five: unknown, seven: unknown, updated = NOW) =>
 
 function engine(on: any, files: Map<string, string>, runs: string[][]) {
   reduced.motion = false
+  compaction.at = undefined
+  compaction.asked = 0
   on('env.get', () => ({ value: '/home/me' }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/data' } }))
   const clock = mock.clock(on, { now: NOW * 1000 })
@@ -46,6 +49,22 @@ function engine(on: any, files: Map<string, string>, runs: string[][]) {
   })
   on('settings.read', () => ({ value: { prefersReducedMotion: reduced.motion } }))
   on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  on('session.usage', (_: any, e: any) => {
+    if (e.breakdown) compaction.asked++
+    return {
+    value: {
+      startedAt: 0,
+      context: {
+        window: 1_000_000,
+        ...(e.breakdown && compaction.at !== undefined && {
+          breakdown: { rawMaxTokens: compaction.at, autocompactSource: 'settings' },
+        }),
+      },
+      rateLimits: [],
+      cost: { usd: 0 },
+    },
+    }
+  })
   return clock
 }
 
@@ -150,6 +169,56 @@ test('the right column: model, effort and context over the limits', async ($, on
   expect(column?.props.flexDirection).toBe('column')
   await ui.unmount()
   await line.unmount()
+})
+
+test('the context is drawn against the window set with /autocompact', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  compaction.at = 400_000
+  await ($.session as any).measure(measure([], { tokens: 120_000, window: 1_000_000, percent: 12 }))
+  const line = await feed($, clock, 'Opus 5.5\txhigh')
+
+  const ui = await $.ui.mount(MODE as any)
+  expect(await ui.find({ type: 'Text', text: /^120k$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^\/400k$/ })).toBeTruthy()
+  await ui.unmount()
+  await line.unmount()
+})
+
+test(
+  'startup: the compaction window is asked at the start and on a model change only',
+  { options: { contextWindow: 'startup' } },
+  async ($, on) => {
+    const clock = engine(on, new Map(), [])
+    on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+    compaction.at = 400_000
+    await $.session.start({ cwd: '/', surface: null, isInteractive: false } as any)
+    compaction.at = 300_000 // an /autocompact in the session: not seen yet
+    const report = measure([], { tokens: 120_000, window: 1_000_000, percent: 12 })
+    await ($.session as any).measure(report)
+    await ($.session as any).measure(report)
+    const line = await feed($, clock, 'Opus 5.5\thigh')
+
+    let ui = await $.ui.mount(MODE as any)
+    expect(await ui.find({ type: 'Text', text: /^\/400k$/ })).toBeTruthy()
+    expect(compaction.asked).toBe(1)
+    await ui.unmount()
+
+    await line.redraw(statusLine('Sonnet 5.5\thigh').props as any) // /model
+    await clock.settle()
+    ui = await $.ui.mount(MODE as any)
+    expect(await ui.find({ type: 'Text', text: /\/300k$/ })).toBeTruthy()
+    expect(compaction.asked).toBe(2)
+    await ui.unmount()
+    await line.unmount()
+  },
+)
+
+test('live: the compaction window is asked after every response', async ($, on) => {
+  engine(on, new Map(), [])
+  const report = measure([], { tokens: 120_000, window: 1_000_000, percent: 12 })
+  await ($.session as any).measure(report)
+  await ($.session as any).measure(report)
+  expect(compaction.asked).toBe(2)
 })
 
 test('a model without effort, and a context not measured yet', async ($, on) => {

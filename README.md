@@ -1,6 +1,6 @@
 # claude-code-statusbar
 
-A small [Claude Code](https://code.claude.com) mod that puts useful info in the prompt footer instead of leaving it empty: the model, its effort, how full the context is, and your plan's 5-hour and weekly limits.
+A small [Claude Code](https://code.claude.com) mod that puts useful info in the prompt footer instead of leaving it empty: the model, its effort, how full the context is (against the auto-compact window, if you set one with `/autocompact`), and your plan's 5-hour and weekly limits.
 
 ![screenshot](docs/screenshot.png)
 
@@ -26,6 +26,16 @@ Install the Claude Code mod from https://github.com/0x95/claude-code-statusbar:
 Then restart Claude Code. Needs `jq`.
 
 The status line is how the mod learns the effort: Claude Code reruns it whenever the effort changes, and the mod has no other way to read it. The mod hides its output.
+
+## Options
+
+Set in `~/.claude/settings.json`, under `pluginConfigs.statusbar.options`:
+
+| Option | Default | Description |
+|---|---|---|
+| `contextWindow` | `"live"` | When to look up the auto-compact window the context is drawn against. `"live"`: after every response (about 10 ms). `"startup"`: when the session starts and when the model changes, so an `/autocompact` in between shows after a restart or `/reload-plugins`. |
+| `exportFile` | `""` | See [Export](#export). |
+| `exportCommand` | `""` | See [Export](#export). |
 
 ## Export
 
