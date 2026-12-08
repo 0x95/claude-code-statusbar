@@ -1,0 +1,248 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const NOW = 1_796_750_000 // epoch seconds
+const GLINT = '#d0b4ff'
+const RAINBOW = ['#eb5f57', '#f58b57', '#fac35f']
+
+const MODE = {
+  plugin: 'statusbar',
+  component: 'SessionMode',
+  requestId: 'mode',
+  surface: 'terminal',
+  props: { modes: [] },
+} as const
+
+const statusLine = (text: string | null, isWorking = false) => ({
+  plugin: 'statusbar',
+  component: 'StatusLine',
+  requestId: 'site:status-line',
+  surface: 'terminal',
+  props: { text, isManaged: false, isWorking, maxRows: 1, columns: 80 },
+})
+
+const reduced = { motion: false }
+const SHARED = '/data/limits.json'
+const at = (s: number) => new Date(s * 1000).toISOString()
+const json = (five: unknown, seven: unknown, updated = NOW) =>
+  `${JSON.stringify({ five_hour: five, seven_day: seven, updated_at: updated })}\n`
+
+function engine(on: any, files: Map<string, string>, runs: string[][]) {
+  reduced.motion = false
+  on('env.get', () => ({ value: '/home/me' }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/data' } }))
+  const clock = mock.clock(on, { now: NOW * 1000 })
+  on('fs.read', (_: any, e: any) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error('ENOENT')
+    return { value: text }
+  })
+  on('fs.write', (_: any, e: any) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('process.run', (_: any, e: any) => {
+    runs.push([...e.argv])
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  on('settings.read', () => ({ value: { prefersReducedMotion: reduced.motion } }))
+  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  return clock
+}
+
+const measure = (rateLimits: unknown[], context: unknown = { window: 1_000_000 }) => ({
+  context,
+  rateLimits,
+  changed: ['rateLimits', 'context'],
+})
+
+const REPORT = [
+  { kind: 'five_hour', percentUsed: 84.4, resetsAt: at(NOW + 3600) },
+  { kind: 'seven_day', percentUsed: 11, resetsAt: at(NOW + 200000) },
+]
+
+test('a report is drawn and shared with the other sessions', async ($, on) => {
+  const files = new Map<string, string>()
+  const runs: string[][] = []
+  engine(on, files, runs)
+  await ($.session as any).measure(measure(REPORT))
+
+  expect(files.get(SHARED)).toBe(
+    json({ used_percentage: 84, resets_at: NOW + 3600 }, { used_percentage: 11, resets_at: NOW + 200000 }),
+  )
+  expect(runs).toEqual([]) // nothing exported, nothing run
+
+  const ui = await $.ui.mount(MODE as any)
+  expect(await ui.find({ type: 'Text', text: /84%/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /━━━━━━━━━━/ })).toBeTruthy()
+  const local = new Date((NOW + 200000) * 1000)
+  const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][local.getDay()]
+  expect(await ui.find({ type: 'Text', text: new RegExp(`${day} \\d\\d:\\d\\d`) })).toBeTruthy()
+  await ui.unmount()
+})
+
+test(
+  'exported to a file of the user, and a command run when a figure changes',
+  { options: { exportFile: '~/limits.json', exportCommand: 'refresh-bar' } },
+  async ($, on) => {
+    const files = new Map<string, string>()
+    const runs: string[][] = []
+    engine(on, files, runs)
+
+    await ($.session as any).measure(measure(REPORT))
+    expect(files.get('/home/me/limits.json')).toBe(files.get(SHARED))
+    expect(runs).toEqual([['/bin/sh', '-c', 'refresh-bar']])
+
+    await ($.session as any).measure(measure(REPORT)) // the same figures
+    expect(runs.length).toBe(1)
+  },
+)
+
+test('a window left out keeps its last values', async ($, on) => {
+  const files = new Map<string, string>([
+    [SHARED, json({ used_percentage: 17, resets_at: NOW + 3600 }, { used_percentage: 11, resets_at: NOW + 200000 }, 1)],
+  ])
+  engine(on, files, [])
+  await ($.session as any).measure(
+    measure([{ kind: 'five_hour', percentUsed: 20, resetsAt: at(NOW + 3600) }]),
+  )
+  expect(files.get(SHARED)).toBe(
+    json({ used_percentage: 20, resets_at: NOW + 3600 }, { used_percentage: 11, resets_at: NOW + 200000 }),
+  )
+})
+
+test('nothing known: the engine draws the footer as it is', async ($, on) => {
+  engine(on, new Map(), [])
+  on('ui.render', ($: any, e: any) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine</Text>
+  })
+  const ui = await $.ui.mount(MODE as any)
+  expect((await ui.find({ type: 'Text', text: /engine/ }))?.text).toBe('engine')
+  await ui.unmount()
+})
+
+// The status line hands the model and effort over, drawing nothing itself
+async function feed($: any, clock: any, text: string, isWorking = false) {
+  const line = await $.ui.mount(statusLine(text, isWorking) as any)
+  expect(await line.keepsBeneath()).toBe(false)
+  expect(await line.find({ type: 'Text' })).toBeFalsy()
+  await clock.settle()
+  return line
+}
+
+test('the right column: model, effort and context over the limits', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  await ($.session as any).measure(
+    measure(
+      [{ kind: 'five_hour', percentUsed: 86, resetsAt: at(NOW + 3600) }],
+      { tokens: 241_700, window: 1_000_000, percent: 24 },
+    ),
+  )
+  const line = await feed($, clock, 'Opus 5.5 (1M context)\thigh')
+
+  const ui = await $.ui.mount(MODE as any)
+  expect(await ui.find({ type: 'Text', text: /^Opus 5\.5$/ })).toBeTruthy()
+  expect((await ui.find({ type: 'Text', text: /^high$/ }))?.props.color).toBe('permission')
+  expect(await ui.find({ type: 'Text', text: /^242k$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^\/1m$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /86%/ })).toBeTruthy()
+  const column = await ui.find({ type: 'Box' })
+  expect(column?.props.flexDirection).toBe('column')
+  await ui.unmount()
+  await line.unmount()
+})
+
+test('a model without effort, and a context not measured yet', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  await ($.session as any).measure(measure([], { window: 200_000 }))
+  const line = await feed($, clock, 'claude-haiku-5-5\t-')
+
+  const ui = await $.ui.mount(MODE as any)
+  expect(await ui.find({ type: 'Text', text: /^claude-haiku-5-5$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^–\/200k$/ })).toBeTruthy()
+  await ui.unmount()
+  await line.unmount()
+})
+
+test("another command's status line is drawn as Claude Code draws it", async ($, on) => {
+  engine(on, new Map(), [])
+  on('ui.render', ($: any, e: any) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>{`engine: ${e.props.text}`}</Text>
+  })
+  for (const text of ['main · 3 files', 'Opus 5.5\tultra', null]) {
+    const ui = await $.ui.mount(statusLine(text) as any)
+    expect(await ui.find({ type: 'Text', text: /^engine: / })).toBeTruthy()
+    await ui.unmount()
+  }
+})
+
+test('xhigh: the glint sweeps while a turn runs and stands at rest', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  const color = async (ui: any, ch: string) =>
+    (await ui.find({ type: 'Text', text: new RegExp(`^${ch}$`) }))?.props.color
+
+  const line = await feed($, clock, 'Opus 5.5\txhigh', true)
+  const ui = await $.ui.mount(MODE as any)
+  await clock.advance(200) // tick 2: the glint on "i"
+  expect(await color(ui, 'i')).toBe(GLINT)
+  await clock.advance(100) // tick 3: on "g"
+  expect(await color(ui, 'i')).toBe('autoAccept')
+  expect(await color(ui, 'g')).toBe(GLINT)
+
+  await line.redraw(statusLine('Opus 5.5\txhigh', false).props as any) // the turn ended
+  await clock.advance(500)
+  for (const ch of ['x', 'i', 'g']) expect(await color(ui, ch)).toBe('autoAccept')
+  await ui.unmount()
+  await line.unmount()
+})
+
+test('max: rainbow letters that move only while a turn runs', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  const m = async (ui: any) => (await ui.find({ type: 'Text', text: /^m$/ }))?.props.color
+
+  const line = await feed($, clock, 'Opus 5.5\tmax')
+  const ui = await $.ui.mount(MODE as any)
+  expect(await m(ui)).toBe(RAINBOW[0])
+  await clock.advance(300)
+  expect(await m(ui)).toBe(RAINBOW[0])
+
+  await line.redraw(statusLine('Opus 5.5\tmax', true).props as any) // a turn started
+  await clock.advance(100)
+  expect(await m(ui)).toBe(RAINBOW[1])
+  await clock.advance(100)
+  expect(await m(ui)).toBe(RAINBOW[2])
+  await ui.unmount()
+  await line.unmount()
+})
+
+test('with reduced motion the effort stands still', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  reduced.motion = true
+
+  const line = await feed($, clock, 'Opus 5.5\tmax', true)
+  const ui = await $.ui.mount(MODE as any)
+  await clock.advance(500)
+  expect((await ui.find({ type: 'Text', text: /^m$/ }))?.props.color).toBe(RAINBOW[0])
+  await ui.unmount()
+  await line.unmount()
+})
+
+test("another session's report is taken up from the shared file", async ($, on) => {
+  const files = new Map<string, string>([
+    [SHARED, json({ used_percentage: 17, resets_at: NOW + 3600 }, null)],
+  ])
+  engine(on, files, [])
+  let mtime = 1
+  on('fs.stat', () => ({ value: { kind: 'file', size: 30, mtimeMs: mtime, isLink: false } }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false } as any)
+
+  files.set(SHARED, json({ used_percentage: 55, resets_at: NOW + 3600 }, null))
+  mtime = 2
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false } as any)
+
+  const ui = await $.ui.mount(MODE as any)
+  expect(await ui.find({ type: 'Text', text: / 55%/ })).toBeTruthy()
+  await ui.unmount()
+})

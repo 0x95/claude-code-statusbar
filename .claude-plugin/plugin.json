@@ -1,0 +1,25 @@
+{
+  "name": "statusbar",
+  "author": { "name": "0x95", "url": "https://github.com/0x95" },
+  "repository": "https://github.com/0x95/claude-code-statusbar",
+  "version": "1.0.0",
+  "description": "Fills the empty right of Claude Code's prompt footer: model, live effort, context fill and plan limits",
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "exportFile": {
+      "type": "string",
+      "title": "Export file",
+      "description": "Write the 5h/7d limits as JSON to this path after every report (~ allowed). Empty: off.",
+      "required": false,
+      "default": ""
+    },
+    "exportCommand": {
+      "type": "string",
+      "title": "Command on change",
+      "description": "Run with /bin/sh whenever a limit changes, e.g. to refresh a status bar. Empty: off.",
+      "required": false,
+      "default": ""
+    }
+  }
+}

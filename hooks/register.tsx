@@ -1,0 +1,447 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface as Engine, Register } from 'claude-code'
+
+import type { ContextFill, Limits, Status, Window } from '../types'
+
+// Fills the empty right of the prompt footer with two rows:
+//
+//                                    Opus 5.5 xhigh   242k/1m
+//   ⏵⏵ auto mode on   5h ━━━━━━━━━━ 17%  19:02   7d ━━━━━━━━━━ 11%  Fri 10:00
+//
+// Both are drawn at the `SessionMode` site, the footer's right column, which
+// stands beside the status line's row and the hint line, top-aligned.
+//
+// The model and its effort come from the status line, the one place Claude
+// Code hands out the session's effort before a request (the mod API has no
+// such read). It reruns the status line command the moment the effort, the
+// model or the mode changes, and after each response, passing it the level
+// the next request will carry. The command (see the README),
+//   jq -j '(.model.display_name // .model.id), "\t", (.effort.level // "-")'
+// prints "Opus 5.5<TAB>xhigh" ("-" for a model without effort); the mod reads
+// it and draws nothing there. Any other output is drawn as Claude Code would.
+//
+// The context fill and the limits are Claude Code's own measurements
+// (`session.measure`), pushed with no process started. The limits are the
+// account's: every session writes the last report to a file in the plugin's
+// data folder, and an idle session takes up what the others reported within
+// a minute. The same JSON can be exported to a file of the user's and a
+// command run when a figure changes (options `exportFile`, `exportCommand`).
+//
+// Cost: one `jq` per status line run (Claude Code's schedule, debounced by
+// 300 ms); a stat of the shared file once a minute in an interactive session;
+// the export command only when a figure changes. The effort's animation
+// ticks every 100 ms only while a turn runs at xhigh or max, and redraws the
+// footer's right only when a letter changes colour.
+
+const limits = atom({ plugin: 'statusbar', key: 'limits' } as const, null)
+const context = atom({ plugin: 'statusbar', key: 'context' } as const, null)
+const status = atom({ plugin: 'statusbar', key: 'status' } as const, null)
+const frame = atom({ plugin: 'statusbar', key: 'frame' } as const, -1)
+
+// ---------------------------------------------------------------------------
+// Model and effort
+
+// "Opus 5.5\txhigh" -> the model and its effort; null for any other output
+// (another command's), which Claude Code then draws as it is
+function parseStatus(text: string | null): Status | null {
+  const m =
+    text === null ? null : /^([^\t\n]+)\t(low|medium|high|xhigh|max|-)$/.exec(text)
+  if (m === null) return null
+  const [, name = '', level = '-'] = m
+  return {
+    // "Opus 5.5 (1M context)": the window is drawn beside it
+    model: name.replace(/\s*\([^)]*context\)$/i, '').trim(),
+    effort: level === '-' ? null : level,
+  }
+}
+
+// The effort label as the /effort picker draws a chosen level: low, medium
+// and high in a theme colour; xhigh in autoAccept with a lighter glint
+// sweeping across it; max in rainbow letters that move. The two animations
+// run only while a turn runs and stand still at rest or with
+// prefersReducedMotion on.
+const FRAME_MS = 100 // the picker's step
+const EFFORT_COLOR: Record<string, string> = {
+  low: 'warning',
+  medium: 'success',
+  high: 'permission',
+}
+const GLINT = '#d0b4ff' // autoAcceptShimmer, the same in every theme
+const RAINBOW = [
+  '#eb5f57', '#f58b57', '#fac35f', '#91c882', '#82aadc', '#9b82c8', '#c882b4',
+]
+const isAnimated = (effort: string | null): effort is string =>
+  effort === 'xhigh' || effort === 'max'
+
+// The animation's picture at tick `t`: for max the rainbow's shift, for xhigh
+// the letter under the glint, -1 while it is past the word (four ticks that
+// look the same). Only a change of picture is written.
+function frameOf(effort: string, t: number): number {
+  if (effort === 'max') return t % RAINBOW.length
+  const at = t % (effort.length + 4)
+  return at < effort.length ? at : -1
+}
+
+let ticker: { cancel: () => void } | null = null
+let isTickerWanted = false
+let animatedEffort = ''
+let writtenFrame = Number.NaN
+let writtenStatus = '' // the status last handed to the footer
+// A turn whose end never came (it should always come) stops animating anyway
+const ANIMATION_CAP_MS = 30 * 60 * 1000
+
+function stopTicker($: Engine): void {
+  isTickerWanted = false
+  ticker?.cancel()
+  ticker = null
+  // back to the picture at rest; written after the drawing that stops it
+  if (writtenFrame !== -1) {
+    writtenFrame = -1
+    $.clock.after(0, () => void update($, frame, () => -1))
+  }
+}
+
+// Runs the ticker while a turn runs at an animated level. Called on each
+// drawing of the status line, which Claude Code draws again when a turn
+// starts or ends and when the effort changes.
+function syncTicker($: Engine, effort: string | null, isWorking: boolean): void {
+  if (!isWorking || !isAnimated(effort)) {
+    stopTicker($)
+    return
+  }
+  animatedEffort = effort
+  if (isTickerWanted) return
+  isTickerWanted = true
+  void $.settings
+    .read({ key: 'prefersReducedMotion' })
+    .catch(() => undefined)
+    .then(reduced => {
+      if (!isTickerWanted || ticker !== null || reduced === true) return
+      let tick = 0
+      ticker = $.clock.every(FRAME_MS, () => {
+        if (++tick * FRAME_MS > ANIMATION_CAP_MS) {
+          stopTicker($)
+          return
+        }
+        const next = frameOf(animatedEffort, tick)
+        if (next === writtenFrame) return
+        writtenFrame = next
+        void update($, frame, () => next)
+      })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Context
+
+// 241700 -> "242k", 1000000 -> "1m", 1500000 -> "1.5m"
+function compact(n: number): string {
+  const k = Math.round(n / 1000)
+  if (k < 1000) return n < 1000 ? String(n) : `${k}k`
+  return `${+(n / 1_000_000).toFixed(1)}m`
+}
+
+async function setContext(
+  $: Engine,
+  measured: { tokens?: number; window: number },
+): Promise<void> {
+  const fill: ContextFill = { tokens: measured.tokens ?? null, window: measured.window }
+  const old = await read($, context)
+  if (old?.tokens === fill.tokens && old.window === fill.window) return
+  await update($, context, () => fill)
+}
+
+// ---------------------------------------------------------------------------
+// Limits: the shared file and the export
+//
+// {"five_hour":{"used_percentage":17,"resets_at":1796766000},
+//  "seven_day":{"used_percentage":11,"resets_at":1797159600},
+//  "updated_at":1796750000}
+// (epoch seconds; a window never reported is null). Rewritten on every
+// report, so its mtime says when the last one came.
+
+const SHARED = 'limits.json' // in the plugin's data folder
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const BAR = 10
+const TRACK = '#3a3a3a' // the unused part of the bar
+
+// Grey (#6c6c6c) at 0% up to white (#ffffff) at 100%
+function shade(used: number): string {
+  const t = Math.min(1, Math.max(0, used / 100))
+  const v = Math.round(0x6c + (0xff - 0x6c) * t)
+  const hex = v.toString(16).padStart(2, '0')
+  return `#${hex}${hex}${hex}`
+}
+
+// "19:02", or "Fri 10:00" with the day, in local time
+function resetLabel(epoch: number, withDay: boolean): string {
+  const d = new Date(epoch * 1000)
+  const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  return withDay ? `${DAYS[d.getDay()]} ${time}` : time
+}
+
+type Options = { exportFile: string; exportCommand: string }
+
+function windowOfJson(value: unknown): Window | null {
+  if (value === null || typeof value !== 'object') return null
+  const { used_percentage: used, resets_at: resetsAt } = value as Record<string, unknown>
+  // the file is input (another process may write it): only finite figures
+  if (typeof used !== 'number' || !Number.isFinite(used)) return null
+  return {
+    used: Math.min(100, Math.max(0, Math.round(used))),
+    resetsAt: typeof resetsAt === 'number' && Number.isFinite(resetsAt) ? resetsAt : null,
+  }
+}
+
+function parseLimits(text: string): Limits | null {
+  try {
+    const json = JSON.parse(text) as Record<string, unknown>
+    const fiveHour = windowOfJson(json.five_hour)
+    const sevenDay = windowOfJson(json.seven_day)
+    return fiveHour === null && sevenDay === null ? null : { fiveHour, sevenDay }
+  } catch {
+    return null
+  }
+}
+
+function limitsJson(l: Limits, now: number): string {
+  const w = (x: Window | null) =>
+    x === null ? null : { used_percentage: x.used, resets_at: x.resetsAt }
+  return JSON.stringify({ five_hour: w(l.fiveHour), seven_day: w(l.sevenDay), updated_at: now })
+}
+
+const sameWindow = (a: Window | null, b: Window | null) =>
+  a === null || b === null ? a === b : a.used === b.used && a.resetsAt === b.resetsAt
+const sameLimits = (a: Limits | null, b: Limits | null) =>
+  a === null || b === null
+    ? a === b
+    : sameWindow(a.fiveHour, b.fiveHour) && sameWindow(a.sevenDay, b.sevenDay)
+
+async function readText($: Engine, path: string): Promise<string> {
+  try {
+    return await $.fs.read(path)
+  } catch {
+    return ''
+  }
+}
+
+// Paths worked out once per load
+let sharedPath: Promise<string | null> | undefined
+function sharedFile($: Engine): Promise<string | null> {
+  sharedPath ??= $.process
+    .hookEnv()
+    .then(env => (env.CLAUDE_PLUGIN_DATA ? `${env.CLAUDE_PLUGIN_DATA}/${SHARED}` : null))
+    .catch(() => null)
+  return sharedPath
+}
+
+async function expand($: Engine, path: string): Promise<string | null> {
+  const trimmed = path.trim()
+  if (trimmed === '') return null
+  if (!trimmed.startsWith('~/')) return trimmed
+  const home = await $.env.get('HOME')
+  return home ? `${home}${trimmed.slice(1)}` : null
+}
+
+// Take up what another session reported: a stat of one small file, read only
+// when it changed
+let sharedSeenMtime = 0
+const SHARED_CHECK_MS = 60 * 1000
+
+async function refreshFromShared($: Engine): Promise<void> {
+  const path = await sharedFile($)
+  if (path === null) return
+  const stat = await $.fs.stat(path).catch(() => null)
+  if (stat === null || stat.mtimeMs === sharedSeenMtime) return
+  sharedSeenMtime = stat.mtimeMs
+  const fresh = parseLimits(await readText($, path))
+  if (fresh === null || sameLimits(await read($, limits), fresh)) return
+  await update($, limits, () => fresh)
+}
+
+export const register: Register = (on, options) => {
+  const { exportFile = '', exportCommand = '' } = options as Partial<Options>
+
+  // A fresh session shows the last known limits until its first report, and
+  // the context its transcript left. Run again on every reload of the mod.
+  on('session.start', async ($, e, next) => {
+    const result = await next(e)
+    const now = await $.session.usage().catch(() => null)
+    if (now !== null) await setContext($, now.context)
+    sharedSeenMtime = 0
+    await refreshFromShared($)
+    // A reload stops the timers of the code it replaces
+    if (e.isInteractive) $.clock.every(SHARED_CHECK_MS, () => void refreshFromShared($))
+    return result
+  })
+
+  on('session.end', async ($, e, next) => {
+    stopTicker($)
+    return next(e)
+  })
+
+  on('session.measure', async ($, e, next) => {
+    const result = await next(e)
+    await setContext($, e.context)
+
+    const reported = (kind: string): Window | null => {
+      const limit = e.rateLimits.find(l => l.kind === kind)
+      if (limit === undefined || !Number.isFinite(limit.percentUsed)) return null
+      const resetsAt = limit.resetsAt === undefined ? NaN : Date.parse(limit.resetsAt)
+      return {
+        used: Math.min(100, Math.max(0, Math.round(limit.percentUsed))),
+        resetsAt: Number.isFinite(resetsAt) ? Math.floor(resetsAt / 1000) : null,
+      }
+    }
+    const five = reported('five_hour')
+    const seven = reported('seven_day')
+    if (five === null && seven === null) return result // e.g. a spend limit only
+
+    // A window left out of a report keeps its last values: Claude Code leaves
+    // one out once it has reset, which the footer shows as 0%
+    const path = await sharedFile($)
+    const before =
+      (path === null ? null : parseLimits(await readText($, path))) ?? (await read($, limits))
+    const fresh: Limits = {
+      fiveHour: five ?? before?.fiveHour ?? null,
+      sevenDay: seven ?? before?.sevenDay ?? null,
+    }
+    const isChanged = !sameLimits(before, fresh)
+
+    // Rewritten even when unchanged: the mtime is the time of the last report
+    const json = `${limitsJson(fresh, Math.floor((await $.clock.now()) / 1000))}\n`
+    if (path !== null) await $.fs.write(path, json).catch(() => undefined)
+    const exported = await expand($, exportFile)
+    if (exported !== null) await $.fs.write(exported, json).catch(() => undefined)
+
+    if (isChanged || (await read($, limits)) === null) {
+      await update($, limits, () => fresh)
+    }
+    // Not awaited: a slow command never holds up the hook. The options come
+    // only from user, flag or policy settings, never a project's.
+    if (isChanged && exportCommand.trim() !== '') {
+      void $.process
+        .run(['/bin/sh', '-c', exportCommand], { timeoutMs: 5000 })
+        .catch(() => undefined)
+    }
+    return result
+  })
+
+  // The status line: read, not shown. Its row stays (fullscreen keeps one
+  // for a command), the footer's right column draws beside it.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    const read_ =
+      e.surface === 'terminal' && !e.props.isManaged ? parseStatus(e.props.text) : null
+    if (read_ === null) return next(e)
+    syncTicker($, read_.effort, e.props.isWorking)
+    const key = `${read_.model}\t${read_.effort}`
+    if (key !== writtenStatus) {
+      writtenStatus = key
+      // a drawing writes no state: after it
+      $.clock.after(0, () => void update($, status, () => read_))
+    }
+    const { Box } = $.ui.resolve(e)
+    return <Box />
+  })
+
+  // The footer's right column, two rows, then the engine's own mode labels
+  // (focus, memory paused...). Monochrome bars: the used part and its
+  // percentage go from grey to white the more is used; the context's too.
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    if (e.surface !== 'terminal') return next(e)
+    const current = await read($, limits)
+    const shown = await read($, status)
+    if (current === null && shown === null) return next(e)
+    const fill = await read($, context)
+    const { Box, Text } = $.ui.resolve(e)
+    const now = (await $.clock.now()) / 1000
+    // the frame is read only at an animated level, so nothing else redraws on it
+    const at = isAnimated(shown?.effort ?? null) ? await read($, frame) : -1
+
+    const effortLabel = (level: string) => {
+      const letters = [...level]
+      if (level === 'max') {
+        const shift = Math.max(0, at)
+        return (
+          <Text bold>
+            {letters.map((ch, i) => (
+              <Text color={RAINBOW[(i + shift) % RAINBOW.length]}>{ch}</Text>
+            ))}
+          </Text>
+        )
+      }
+      if (level === 'xhigh') {
+        return (
+          <Text bold>
+            {letters.map((ch, i) => (
+              <Text color={i === at ? GLINT : 'autoAccept'}>{ch}</Text>
+            ))}
+          </Text>
+        )
+      }
+      const color = EFFORT_COLOR[level]
+      return color === undefined ? (
+        <Text dimColor>{level}</Text>
+      ) : (
+        <Text bold color={color}>
+          {level}
+        </Text>
+      )
+    }
+
+    const contextLabel = (c: ContextFill) => {
+      const max = `/${compact(c.window)}`
+      if (c.tokens === null) return <Text dimColor>{`–${max}`}</Text>
+      return (
+        <Text>
+          <Text color={shade((c.tokens / c.window) * 100)}>{compact(c.tokens)}</Text>
+          <Text dimColor>{max}</Text>
+        </Text>
+      )
+    }
+
+    const part = (label: string, w: Window | null, withDay: boolean) => {
+      if (w === null) return null
+      const isReset = w.resetsAt !== null && w.resetsAt <= now
+      const used = isReset ? 0 : w.used
+      const color = shade(used)
+      const filled = Math.min(BAR, Math.max(0, Math.round(used / 10)))
+      return (
+        <Text>
+          <Text dimColor>{label} </Text>
+          <Text color={color}>{'━'.repeat(filled)}</Text>
+          <Text color={TRACK}>{'━'.repeat(BAR - filled)}</Text>
+          <Text color={color}> {used}%</Text>
+          {!isReset && w.resetsAt !== null && (
+            <Text dimColor>{`  ${resetLabel(w.resetsAt, withDay)}`}</Text>
+          )}
+        </Text>
+      )
+    }
+
+    const bars = [
+      part('5h', current?.fiveHour ?? null, false),
+      part('7d', current?.sevenDay ?? null, true),
+    ].filter(p => p !== null)
+    const engine = await next(e)
+
+    return (
+      <Box flexDirection="column" alignItems="flex-end">
+        {shown !== null && (
+          <Box flexDirection="row">
+            <Text color="#c8c8c8">{shown.model}</Text>
+            {shown.effort !== null && <Text> </Text>}
+            {shown.effort !== null && effortLabel(shown.effort)}
+            {fill !== null && <Text>{'   '}</Text>}
+            {fill !== null && contextLabel(fill)}
+          </Box>
+        )}
+        <Box flexDirection="row">
+          {bars.flatMap((p, i) => (i === 0 ? [p] : [<Text>{'   '}</Text>, p]))}
+          {bars.length > 0 && e.props.modes.length > 0 && <Text dimColor>{'   '}</Text>}
+          {engine}
+        </Box>
+      </Box>
+    )
+  })
+}
