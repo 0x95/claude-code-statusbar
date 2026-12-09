@@ -26,7 +26,9 @@ Install the Claude Code mod from https://github.com/0x95/claude-code-statusbar:
 4. Make sure jq is installed, then run `claude plugin validate` on the clone.
 ```
 
-Then restart Claude Code. Needs `jq`.
+Then restart Claude Code. Needs `jq` (`brew install jq`, `apt install jq`, or on Windows `winget install jqlang.jq`).
+
+On Windows, the status line command is the same: Claude Code runs it in Git Bash, which it needs there anyway. Paths are shortened at their backslashes, and `~` in `exportFile` is your user profile.
 
 The status line is how the mod learns the effort, the session's title and its folder: Claude Code reruns it whenever one changes, and the mod has no other way to read them. The mod draws only the title and the folder from it.
 
@@ -65,7 +67,7 @@ The limits can be exported for a status bar or anything else. In `~/.claude/sett
 {"five_hour":{"used_percentage":17,"resets_at":1796766000},"seven_day":{"used_percentage":11,"resets_at":1797159600},"updated_at":1796750000}
 ```
 
-`exportCommand` runs (via `/bin/sh`) only when a figure changes. Claude Code takes these options only from your own settings (user, `--settings` or managed), never from a project's `.claude/settings.json`, so a cloned repo cannot set the command.
+`exportCommand` runs only when a figure changes, in `/bin/sh`, or on Windows in PowerShell (`powershell.exe -NoProfile -Command`). Claude Code takes these options only from your own settings (user, `--settings` or managed), never from a project's `.claude/settings.json`, so a cloned repo cannot set the command.
 
 ## License
 

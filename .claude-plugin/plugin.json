@@ -20,7 +20,7 @@
     "exportCommand": {
       "type": "string",
       "title": "Command on change",
-      "description": "Run with /bin/sh whenever a limit changes, e.g. to refresh a status bar. Empty: off.",
+      "description": "Run with /bin/sh (PowerShell on Windows) whenever a limit changes, e.g. to refresh a status bar. Empty: off.",
       "required": false,
       "default": ""
     },

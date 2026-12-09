@@ -87,26 +87,42 @@ function clip(text: string, max: number): string {
 // folders between the first and the last cut to their first letter
 // ("~/D/C/claude-code-statusbar"), then only the last ("…/claude-code-statusbar")
 function shortPath(path: string, home: string | null, max: number): string {
-  const tilde =
-    home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path
+  // "C:\Users\me\code" on Windows: its separator, and no case in its names
+  const sep = path.includes('\\') && !path.includes('/') ? '\\' : '/'
+  const fold = (text: string) => (sep === '\\' ? text.toLowerCase() : text)
+  const isHome =
+    home !== null && home !== '' && (fold(path) === fold(home) || fold(path).startsWith(fold(`${home}${sep}`)))
+  const tilde = isHome ? `~${path.slice(home.length)}` : path
   if ([...tilde].length <= max) return tilde
-  const parts = tilde.split('/')
+  const parts = tilde.split(sep)
   if (parts.length > 2) {
     const short = parts
       .map((part, i) =>
         i === 0 || i === parts.length - 1 ? part : [...part].slice(0, part.startsWith('.') ? 2 : 1).join(''),
       )
-      .join('/')
+      .join(sep)
     if ([...short].length <= max) return short
   }
-  return clip(`…/${parts[parts.length - 1] ?? tilde}`, max)
+  return clip(`…${sep}${parts[parts.length - 1] ?? tilde}`, max)
 }
 
+// HOME, or on Windows (where it is mostly unset) USERPROFILE
 let homeDir: Promise<string | null> | undefined
 const homeOf = ($: Engine) =>
-  (homeDir ??= $.env.get('HOME').then(
-    h => h ?? null,
-    () => null,
+  (homeDir ??= (async () =>
+    (await $.env.get('HOME').catch(() => undefined)) ||
+    (await $.env.get('USERPROFILE').catch(() => undefined)) ||
+    null)())
+
+// The command line exportCommand runs in: sh, or PowerShell on Windows
+let shellOf: Promise<readonly string[]> | undefined
+const shell = ($: Engine) =>
+  (shellOf ??= $.session.info().then(
+    info =>
+      info.platform === 'windows'
+        ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command']
+        : ['/bin/sh', '-c'],
+    () => ['/bin/sh', '-c'],
   ))
 
 const GAP = '   '
@@ -404,8 +420,8 @@ function sharedFile($: Engine): Promise<string | null> {
 async function expand($: Engine, path: string): Promise<string | null> {
   const trimmed = path.trim()
   if (trimmed === '') return null
-  if (!trimmed.startsWith('~/')) return trimmed
-  const home = await $.env.get('HOME')
+  if (!trimmed.startsWith('~/') && !trimmed.startsWith('~\\')) return trimmed
+  const home = await homeOf($)
   return home ? `${home}${trimmed.slice(1)}` : null
 }
 
@@ -505,9 +521,8 @@ export const register: Register = (on, options) => {
     // Not awaited: a slow command never holds up the hook. The options come
     // only from user, flag or policy settings, never a project's.
     if (isChanged && exportCommand.trim() !== '') {
-      void $.process
-        .run(['/bin/sh', '-c', exportCommand], { timeoutMs: 5000 })
-        .catch(() => undefined)
+      const argv = [...(await shell($)), exportCommand]
+      void $.process.run(argv, { timeoutMs: 5000 }).catch(() => undefined)
     }
     return result
   })

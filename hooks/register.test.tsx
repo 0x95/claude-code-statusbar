@@ -27,11 +27,14 @@ const at = (s: number) => new Date(s * 1000).toISOString()
 const json = (five: unknown, seven: unknown, updated = NOW) =>
   `${JSON.stringify({ five_hour: five, seven_day: seven, updated_at: updated })}\n`
 
-function engine(on: any, files: Map<string, string>, runs: string[][]) {
+const UNIX = { platform: 'macos', env: { HOME: '/home/me' } as Record<string, string> }
+
+function engine(on: any, files: Map<string, string>, runs: string[][], host = UNIX) {
   reduced.motion = false
   compaction.at = undefined
   compaction.asked = 0
-  on('env.get', () => ({ value: '/home/me' }))
+  on('env.get', (_: any, e: any) => ({ value: host.env[e.name] }))
+  on('session.info', () => ({ value: { platform: host.platform } }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/data' } }))
   const clock = mock.clock(on, { now: NOW * 1000 })
   on('fs.read', (_: any, e: any) => {
@@ -445,4 +448,34 @@ test('the countdown moves on the minute, and a reset window shows 0%', async ($,
   expect(await resets($, ui)).toEqual([])
   expect(await ui.find({ type: 'Text', text: / 0%/ })).toBeTruthy()
   await ui.unmount()
+})
+
+test(
+  'on Windows: the command runs in PowerShell, ~ is the user profile',
+  { options: { exportFile: '~/limits.json', exportCommand: 'refresh-bar' } },
+  async ($, on) => {
+    const files = new Map<string, string>()
+    const runs: string[][] = []
+    engine(on, files, runs, { platform: 'windows', env: { USERPROFILE: 'C:\\Users\\me' } })
+    await ($.session as any).measure(measure(REPORT))
+    // the test host is no Windows: there the path is absolute, here under the cwd
+    const written = [...files.keys()].find(path => path.endsWith('C:\\Users\\me/limits.json'))
+    expect(written && files.get(written)).toBe(files.get(SHARED))
+    expect(runs).toEqual([['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', 'refresh-bar']])
+  },
+)
+
+test('on Windows: the folder is shortened at its backslashes', async ($, on) => {
+  engine(on, new Map(), [], { platform: 'windows', env: { USERPROFILE: 'C:\\Users\\Me' } })
+  await (await $.ui.mount(MODE as any)).unmount() // nothing on the right
+  const drawn = async (columns: number) => {
+    const line = 'Opus 5.5\thigh\tTitle\tC:\\Users\\me\\Development\\.config\\projects\\statusbar'
+    const ui = await $.ui.mount(statusLine(line, false, columns) as any)
+    const text = (await ui.find({ type: 'Text' }))?.text
+    await ui.unmount()
+    return text
+  }
+  expect(await drawn(200)).toBe('Title • ~\\Development\\.config\\projects\\statusbar')
+  expect(await drawn(36)).toBe('Title • ~\\D\\.c\\p\\statusbar')
+  expect(await drawn(28)).toBe('Title • …\\statusbar')
 })
