@@ -53,6 +53,22 @@ declare module 'claude-code' {
        * fires: false then, and the footer fills it in again.
        */
       seeded: boolean
+      /**
+       * How many columns the hint line under the prompt draws after the
+       * permission mode's label (its separator counted): the right column
+       * takes what the line leaves.
+       */
+      hint: number
+      /**
+       * The session's permission mode (`auto`, `plan`...), as of its last
+       * prompt or turn's end; null before the first.
+       */
+      mode: string | null
+      /**
+       * How wide the footer's right column last drew, in columns: the title
+       * and the folder take what it leaves.
+       */
+      right: number
     }
   }
 }

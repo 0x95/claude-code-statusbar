@@ -4,6 +4,10 @@ A small [Claude Code](https://code.claude.com) mod that puts useful info in the 
 
 ![screenshot](docs/screenshot.png)
 
+In a narrow terminal the right side gives things up instead of wrapping onto extra lines. The limits row first shortens the reset times to the countdown, then halves the bars, then drops the reset times, then the bars, and then the weekly limit. The model row drops the context's window, then the context, and then the effort.
+
+To know how much room it has, the mod counts the hint line under the prompt. Claude Code hands mods that line without its permission mode label, so the mod adds the label's width itself, from the English names Claude Code draws ("⏵⏵ auto mode on", "⏸ manual mode on"...). If your Claude Code draws them differently, in another language or under a new name, the right side can still be a few columns too wide and drop under the hint line. The mode is known from your last prompt or the end of the last turn. Until the first one, and for a mode it doesn't know, the mod counts the longest label. A mode changed with shift+tab is counted from the next prompt. Other things Claude Code adds to the footer, such as a pull request link or a notice, aren't counted.
+
 ## Install
 
 > [!WARNING]

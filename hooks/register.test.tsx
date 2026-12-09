@@ -55,6 +55,8 @@ function engine(on: any, files: Map<string, string>, runs: string[][], host = UN
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
   on('settings.read', () => ({ value: { prefersReducedMotion: reduced.motion } }))
+  on('classic.UserPromptSubmit', () => ({}))
+  on('classic.Stop', () => ({}))
   // the status line's context is the one last measured
   let live: any = { window: 1_000_000 }
   on('session.measure', (_: any, e: any) => {
@@ -293,9 +295,10 @@ test('the session title is drawn over the hint line, the rest is read', async ($
 })
 
 test('the title and the folder take the room beside the right column', async ($, on) => {
-  engine(on, new Map(), [])
+  const clock = engine(on, new Map(), [])
   // nothing on the right yet: the room is the footer less a margin of 6
   await (await $.ui.mount(MODE as any)).unmount()
+  await clock.settle()
   const drawn = async (text: string, columns: number) => {
     const ui = await $.ui.mount(statusLine(`Opus 5.5\thigh\t${text}`, false, columns) as any)
     expect(await ui.keepsBeneath()).toBe(false)
@@ -478,8 +481,9 @@ test(
 )
 
 test('on Windows: the folder is shortened at its backslashes', async ($, on) => {
-  engine(on, new Map(), [], { platform: 'windows', env: { USERPROFILE: 'C:\\Users\\Me' } })
+  const clock = engine(on, new Map(), [], { platform: 'windows', env: { USERPROFILE: 'C:\\Users\\Me' } })
   await (await $.ui.mount(MODE as any)).unmount() // nothing on the right
+  await clock.settle()
   const drawn = async (columns: number) => {
     const line = 'Opus 5.5\thigh\tTitle\tC:\\Users\\me\\Development\\.config\\projects\\statusbar'
     const ui = await $.ui.mount(statusLine(line, false, columns) as any)
@@ -528,5 +532,139 @@ test('after a /resume the state starts over, and the footer fills it in again', 
   for (const key of ['limits', 'context', 'status', 'seeded']) wiped.add(key)
   line = await feed($, clock, 'Opus 5.5\thigh') // the same text as before
   expect(await drawn()).toEqual([true, true, true, true])
+  await line.unmount()
+})
+
+test('a narrow terminal: the rows give up parts rather than wrap', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  await ($.session as any).measure(
+    measure(REPORT, { tokens: 241_700, window: 1_000_000, percent: 24 }),
+  )
+  const line = await feed($, clock, 'Opus 5.5\thigh')
+  // the default mode, "⏸ manual mode on" (16) and no hint: the title's 20
+  // columns are the left's
+  await prompted($, 'default')
+  const at = async (columns: number) => {
+    const ui = await $.ui.mount({ ...MODE, viewport: { columns, rows: 40 } } as any)
+    const texts: string[] = (await ui.findAll({ type: 'Text' })).map((t: any) => t.text)
+    await ui.unmount()
+    const has = (re: RegExp) => texts.some(t => re.test(t))
+    return {
+      bar: texts.filter(t => /^━+$/.test(t)).join('').length / 2,
+      resets: texts.filter(t => /^ {2}\S/.test(t)).map(t => t.trim()),
+      week: has(/^11%$|^ 11%$/),
+      effort: has(/^high$/),
+      context: has(/^242k$/),
+      window: has(/^\/1m$/),
+    }
+  }
+  // the whole right column fits
+  expect(await at(120)).toMatchObject({
+    bar: 10,
+    resets: [`${clockAt(NOW + 3600, false)} (1h00m)`, `${clockAt(NOW + 200000, true)} (2d07h)`],
+    week: true,
+    window: true,
+  })
+  // countdowns alone, half bars
+  expect(await at(70)).toMatchObject({ bar: 5, resets: ['1h00m', '2d07h'], week: true, window: true })
+  // percentages alone; the context without its window
+  expect(await at(45)).toMatchObject({ bar: 0, resets: [], week: true, effort: true, context: true, window: false })
+  // the 5h alone; the model alone
+  expect(await at(30)).toMatchObject({ bar: 0, week: false, effort: false, context: false })
+  await line.unmount()
+})
+
+// The hint line under the prompt; its text leaves out the mode's label
+const promptHint = ($: any, hint: string, isWorking = false) =>
+  $.ui.mount({
+    plugin: 'statusbar',
+    component: 'PromptHint',
+    requestId: 'hint',
+    surface: 'terminal',
+    props: { isDraft: false, isWorking, hint },
+  })
+const prompted = (
+  $: any,
+  permission_mode: string,
+  agent_id?: string,
+) => $.classic.UserPromptSubmit({ prompt: 'hi', permission_mode, ...(agent_id && { agent_id }) })
+// How many reset times the right column draws, the terminal this wide
+const resetsAt = async ($: any, columns: number) => {
+  const ui = await $.ui.mount({ ...MODE, viewport: { columns, rows: 40 } })
+  const texts: string[] = (await ui.findAll({ type: 'Text' })).map((t: any) => t.text)
+  await ui.unmount()
+  return texts.filter(t => /^ {2}\S/.test(t)).length
+}
+
+test('the right column takes only the room the hint line leaves', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  await ($.session as any).measure(measure(REPORT))
+  // drawn as "⏵⏵ auto mode on (shift+tab to cycle)": 15 + 1 + 20
+  const hint = await promptHint($, '(shift+tab to cycle)')
+  expect(await hint.keepsBeneath()).toBe(true)
+  await prompted($, 'auto')
+  await clock.settle()
+  // 82 columns: 36 the hint line's, 5 the padding and the gap; 41 left, the
+  // bars halved, the countdowns alone (41 wide)
+  const ui = await $.ui.mount({ ...MODE, viewport: { columns: 82, rows: 40 } } as any)
+  const texts: string[] = (await ui.findAll({ type: 'Text' })).map((t: any) => t.text)
+  expect(texts.filter(t => /^━+$/.test(t)).join('').length).toBe(10)
+  expect(texts.filter(t => /^ {2}\S/.test(t)).map(t => t.trim())).toEqual(['1h00m', '2d07h'])
+  await ui.unmount()
+  // a column less: the reset times go
+  expect(await resetsAt($, 81)).toBe(0)
+  await hint.unmount()
+})
+
+test('while a turn runs: "esc to interrupt" follows the mode after " · "', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  await ($.session as any).measure(measure(REPORT))
+  // drawn as "⏵⏵ auto mode on · esc to interrupt": 15 + 3 + 16
+  const hint = await promptHint($, 'esc to interrupt', true)
+  await prompted($, 'auto')
+  await clock.settle()
+  // 34 + 5 + 41 = 80 columns: the countdowns fit, a column less they go
+  expect(await resetsAt($, 80)).toBe(2)
+  expect(await resetsAt($, 79)).toBe(0)
+  await hint.unmount()
+})
+
+test("the mode's label: the longest until the main thread names the mode", async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  await ($.session as any).measure(measure(REPORT))
+  const hint = await promptHint($, '(shift+tab to cycle)')
+  await clock.settle()
+  // no prompt yet: "⏵⏵ bypass permissions on" (24) + 21, 91 columns wanted
+  expect(await resetsAt($, 91)).toBe(2)
+  expect(await resetsAt($, 90)).toBe(0)
+  // a subagent's mode is not the session's
+  await prompted($, 'auto', 'agent-1')
+  expect(await resetsAt($, 90)).toBe(0)
+  // the end of a turn names it: "⏵⏵ auto mode on" (15), 82 wanted
+  await ($ as any).classic.Stop({ stop_hook_active: false, permission_mode: 'auto' })
+  expect(await resetsAt($, 82)).toBe(2)
+  // a mode not known (a later one): the longest again
+  await prompted($, 'toString')
+  expect(await resetsAt($, 90)).toBe(0)
+  await hint.unmount()
+})
+
+test("the title is drawn again when the right column's width changes", async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  await (await $.ui.mount(MODE as any)).unmount()
+  await clock.settle()
+  const line = await $.ui.mount(
+    statusLine('Opus 5.5\thigh\tA long session title here\t/srv/app', false, 77) as any,
+  )
+  expect(await line.keepsBeneath()).toBe(false)
+  const drawn = async () => (await line.find({ type: 'Text' }))?.text ?? ''
+  expect(await drawn()).toBe('A long session title here • /srv/app')
+  // the whole limits row: 71 columns, 12 left; the title and the folder at
+  // their shortest
+  await ($.session as any).measure(measure(REPORT))
+  const ui = await $.ui.mount({ ...MODE, viewport: { columns: 120, rows: 40 } } as any)
+  await clock.settle()
+  expect(await drawn()).toBe('A long… • /s/app')
+  await ui.unmount()
   await line.unmount()
 })

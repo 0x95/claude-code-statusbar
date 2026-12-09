@@ -46,6 +46,9 @@ const status = atom({ plugin: 'statusbar', key: 'status' } as const, null)
 const frame = atom({ plugin: 'statusbar', key: 'frame' } as const, -1)
 const minute = atom({ plugin: 'statusbar', key: 'minute' } as const, 0)
 const seeded = atom({ plugin: 'statusbar', key: 'seeded' } as const, false)
+const hint = atom({ plugin: 'statusbar', key: 'hint' } as const, 0)
+const mode = atom({ plugin: 'statusbar', key: 'mode' } as const, null)
+const right = atom({ plugin: 'statusbar', key: 'right' } as const, 64)
 
 // ---------------------------------------------------------------------------
 // Model and effort
@@ -129,9 +132,9 @@ const shell = ($: Engine) =>
 const GAP = '   '
 // Between the title and the folder
 const SEP = ' • '
-// The footer's right column, as wide as it last drew (in columns): the title
-// and the folder take what is left beside it, less a margin
-let rightWidth = 64
+// The title and the folder take what the footer's right column (the `right`
+// atom) leaves beside them, less a margin: the footer's padding and the gap
+// between its two sides (5), and one to spare
 const MARGIN = 6
 const width = (text: string) => [...text].length
 
@@ -324,8 +327,13 @@ type ResetShown = 'both' | 'clock' | 'countdown' | 'none'
 let resetShown: ResetShown = 'both'
 const isCountdownShown = () => resetShown === 'both' || resetShown === 'countdown'
 
-function resetLabel(epoch: number, withDay: boolean, now: number): string | null {
-  switch (resetShown) {
+function resetLabel(
+  epoch: number,
+  withDay: boolean,
+  now: number,
+  shown: ResetShown = resetShown,
+): string | null {
+  switch (shown) {
     case 'none':
       return null
     case 'clock':
@@ -336,6 +344,81 @@ function resetLabel(epoch: number, withDay: boolean, now: number): string | null
       return `${clockLabel(epoch, withDay)} (${countdownLabel(epoch - now)})`
   }
 }
+
+// A narrow terminal: the right column gives up parts, one step at a time.
+// The footer is a wrapping row (2 columns of padding each side, 1 between
+// its two sides), the title and the hint line on its left: a right column
+// wider than what they leave is pushed under them whole (two rows become
+// four). The left keeps the hint line's width and at least LEFT_ROOM columns
+// for the title.
+const LEFT_ROOM = 20
+const FOOTER_PAD = 2 * 2 + 1
+
+// The hint line opens with the permission mode's label, which the PromptHint
+// site leaves out of its text: a symbol, the mode's name and "on", as Claude
+// Code (2.1, in English) draws them. A mode not known yet (before the first
+// prompt) or not listed is given the longest, so the right column never
+// counts on room the line may take.
+const MODE_LABEL = new Map([
+  ['default', '⏸ manual mode on'],
+  ['plan', '⏸ plan mode on'],
+  ['acceptEdits', '⏵⏵ accept edits on'],
+  ['auto', '⏵⏵ auto mode on'],
+  ['dontAsk', "⏵⏵ don't ask on"],
+  ['bypassPermissions', '⏵⏵ bypass permissions on'],
+])
+const LONGEST_LABEL = Math.max(...[...MODE_LABEL.values()].map(width))
+const labelWidth = (permission: string | null) => {
+  const label = permission === null ? undefined : MODE_LABEL.get(permission)
+  return label === undefined ? LONGEST_LABEL : width(label)
+}
+
+// What the hint line's text adds after the mode's label: Claude Code puts a
+// part in parentheses ("(shift+tab to cycle)") after a space, any other
+// after " · " ("esc to interrupt"); a hook's tail after a space
+function hintWidth(text: string, tail: string | undefined): number {
+  const drawn = width(text) + (tail ? 1 + width(tail) : 0)
+  if (drawn === 0) return 0
+  return (text.startsWith('(') ? 1 : 3) + drawn
+}
+
+// The mode, from a classic hook's input: the main thread's alone
+async function keepMode($: Engine, e: { permission_mode?: string; agent_id?: string }): Promise<void> {
+  const permission = e.permission_mode
+  if (e.agent_id !== undefined || typeof permission !== 'string') return
+  if (permission !== (await read($, mode))) await update($, mode, () => permission)
+}
+
+// The widths each side of the footer draws by, kept for the other side's
+// next drawing; a drawing writes no state: after it
+async function keepHintWidth($: Engine, drawn: number): Promise<void> {
+  if (drawn !== (await read($, hint))) $.clock.after(0, () => void update($, hint, () => drawn))
+}
+async function keepRightWidth($: Engine, drawn: number): Promise<void> {
+  if (drawn !== (await read($, right))) $.clock.after(0, () => void update($, right, () => drawn))
+}
+type BottomFit = { bar: number; reset: ResetShown; isWeekShown: boolean }
+// "19:02 (2h14m)" shortened to the countdown (or the clock, if only it is
+// shown), then the bars halved, then no reset times, no bars, the 5h alone
+const bottomFits = (): BottomFit[] => {
+  const short: ResetShown = resetShown === 'both' ? 'countdown' : resetShown
+  return [
+    { bar: BAR, reset: resetShown, isWeekShown: true },
+    { bar: BAR, reset: short, isWeekShown: true },
+    { bar: BAR / 2, reset: short, isWeekShown: true },
+    { bar: BAR / 2, reset: 'none', isWeekShown: true },
+    { bar: 0, reset: 'none', isWeekShown: true },
+    { bar: 0, reset: 'none', isWeekShown: false },
+  ]
+}
+type TopFit = { context: 'whole' | 'used' | 'none'; isEffortShown: boolean }
+// "242k/400k" shortened to "242k", then no context, then the model alone
+const TOP_FITS: readonly TopFit[] = [
+  { context: 'whole', isEffortShown: true },
+  { context: 'used', isEffortShown: true },
+  { context: 'none', isEffortShown: true },
+  { context: 'none', isEffortShown: false },
+]
 
 // The countdowns move once a minute, on the minute: one redraw of the
 // footer's right, only in a session that shows them
@@ -571,7 +654,7 @@ export const register: Register = (on, options) => {
     const fullTitle = isTitleShown ? read_.title : null
     const fullFolder = isFolderShown ? read_.folder : null
     if (fullTitle === null && fullFolder === null) return <Box />
-    const room = Math.max(12, e.props.columns - rightWidth - MARGIN)
+    const room = Math.max(12, e.props.columns - (await read($, right)) - MARGIN)
     const home = await homeOf($)
     // Both whole when they fit; else the folder keeps at least half the room
     // (shortened), the title the rest
@@ -595,6 +678,27 @@ export const register: Register = (on, options) => {
     )
   })
 
+  // The permission mode, for the width of its label on the hint line: the
+  // mod API has no read of it, a classic hook's input carries it, as of each
+  // prompt and the end of each turn (not session start). A change with
+  // shift+tab is known at the next of them.
+  on('classic.UserPromptSubmit', async ($, e, next) => {
+    await keepMode($, e)
+    return next(e)
+  })
+  on('classic.Stop', async ($, e, next) => {
+    await keepMode($, e)
+    return next(e)
+  })
+
+  // The hint line ("⏵⏵ auto mode on (shift+tab to cycle)") is drawn as the
+  // engine draws it; only its width is kept, for the right column's room
+  on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
+    if (e.surface !== 'terminal') return next(e)
+    await keepHintWidth($, hintWidth(e.props.hint, e.props.tail))
+    return next(e)
+  })
+
   // The footer's right column, two rows, then the engine's own mode labels
   // (focus, memory paused...). Monochrome bars: the used part and its
   // percentage go from grey to white the more is used; the context's too.
@@ -604,7 +708,7 @@ export const register: Register = (on, options) => {
     const current = await read($, limits)
     const shown = await read($, status)
     if (current === null && shown === null) {
-      rightWidth = e.props.modes.reduce((sum, m) => sum + GAP.length + width(m), 0)
+      await keepRightWidth($, e.props.modes.reduce((sum, m) => sum + GAP.length + width(m), 0))
       return next(e)
     }
     const fill = await read($, context)
@@ -646,81 +750,115 @@ export const register: Register = (on, options) => {
       )
     }
 
-    const contextText = (c: ContextFill) =>
-      `${c.tokens === null ? '–' : compact(c.tokens)}/${compact(c.window)}`
-    const contextLabel = (c: ContextFill) => {
-      const max = `/${compact(c.window)}`
+    // The context as "242k/400k", or "242k" alone once room runs short
+    const contextText = (c: ContextFill, isWhole: boolean) =>
+      `${c.tokens === null ? '–' : compact(c.tokens)}${isWhole ? `/${compact(c.window)}` : ''}`
+    const contextLabel = (c: ContextFill, isWhole: boolean) => {
+      const max = isWhole ? `/${compact(c.window)}` : ''
       if (c.tokens === null) return <Text dimColor>{`–${max}`}</Text>
       return (
         <Text>
           <Text color={shade((c.tokens / c.window) * 100)}>{compact(c.tokens)}</Text>
-          <Text dimColor>{max}</Text>
+          {isWhole && <Text dimColor>{max}</Text>}
         </Text>
       )
     }
 
-    const part = (label: string, w: Window | null, withDay: boolean) => {
-      if (w === null) return null
+    const windowShown = (w: Window) => {
       const isReset = w.resetsAt !== null && w.resetsAt <= now
-      const used = isReset ? 0 : w.used
+      return { isReset, used: isReset ? 0 : w.used }
+    }
+    const resetText = (w: Window, withDay: boolean, fit: BottomFit) => {
+      const { isReset } = windowShown(w)
+      return isReset || w.resetsAt === null ? null : resetLabel(w.resetsAt, withDay, now, fit.reset)
+    }
+    const part = (label: string, w: Window, withDay: boolean, fit: BottomFit) => {
+      const { used } = windowShown(w)
       const color = shade(used)
-      const filled = Math.min(BAR, Math.max(0, Math.round(used / 10)))
-      const reset = isReset || w.resetsAt === null ? null : resetLabel(w.resetsAt, withDay, now)
+      const filled = Math.min(fit.bar, Math.max(0, Math.round((used / 100) * fit.bar)))
+      const reset = resetText(w, withDay, fit)
       return (
         <Text>
           <Text dimColor>{label} </Text>
-          <Text color={color}>{'━'.repeat(filled)}</Text>
-          <Text color={TRACK}>{'━'.repeat(BAR - filled)}</Text>
-          <Text color={color}> {used}%</Text>
+          {fit.bar > 0 && <Text color={color}>{'━'.repeat(filled)}</Text>}
+          {fit.bar > 0 && <Text color={TRACK}>{'━'.repeat(fit.bar - filled)}</Text>}
+          <Text color={color}>{`${fit.bar > 0 ? ' ' : ''}${used}%`}</Text>
           {reset !== null && <Text dimColor>{`  ${reset}`}</Text>}
         </Text>
       )
     }
-
-    const bars = [
-      part('5h', current?.fiveHour ?? null, false),
-      part('7d', current?.sevenDay ?? null, true),
-    ].filter(p => p !== null)
-    const engine = await next(e)
-
-    // How wide this draws, for the title beside it (StatusLine)
-    const partWidth = (w: Window | null, withDay: boolean) => {
-      if (w === null) return -GAP.length
-      const isReset = w.resetsAt !== null && w.resetsAt <= now
-      const used = isReset ? 0 : w.used
-      const label = isReset || w.resetsAt === null ? null : resetLabel(w.resetsAt, withDay, now)
-      return 3 + BAR + width(` ${used}%`) + (label === null ? 0 : 2 + width(label))
+    const partWidth = (w: Window, withDay: boolean, fit: BottomFit) => {
+      const { used } = windowShown(w)
+      const reset = resetText(w, withDay, fit)
+      return (
+        3 +
+        fit.bar +
+        width(`${fit.bar > 0 ? ' ' : ''}${used}%`) +
+        (reset === null ? 0 : 2 + width(reset))
+      )
     }
-    const top =
+
+    type Shown = readonly [label: string, w: Window, withDay: boolean]
+    const windows = (fit: BottomFit): Shown[] => {
+      const week = fit.isWeekShown ? (current?.sevenDay ?? null) : null
+      const five = current?.fiveHour ?? null
+      return [
+        ...(five === null ? [] : [['5h', five, false] as const]),
+        ...(week === null ? [] : [['7d', week, true] as const]),
+      ]
+    }
+
+    // Each row stays one row: the first of its fits, the fullest first, that
+    // leaves the title its room beside it
+    const engine = await next(e)
+    const modes = e.props.modes.reduce((sum, m) => sum + GAP.length + width(m), 0)
+    const left = Math.max(LEFT_ROOM, labelWidth(await read($, mode)) + (await read($, hint)))
+    const room = e.viewport === undefined ? Infinity : e.viewport.columns - FOOTER_PAD - left
+    const bottomWidth = (fit: BottomFit) => {
+      const shownWindows = windows(fit)
+      if (shownWindows.length === 0) return modes
+      return (
+        shownWindows.reduce(
+          (sum, [, w, withDay], i) => sum + (i === 0 ? 0 : GAP.length) + partWidth(w, withDay, fit),
+          0,
+        ) + modes
+      )
+    }
+    const fits = bottomFits()
+    const bottomFit = fits.find(fit => bottomWidth(fit) <= room) ?? fits.at(-1)!
+    const topWidth = (fit: TopFit) =>
       shown === null
         ? 0
         : width(shown.model) +
-          (shown.effort === null ? 0 : 1 + width(shown.effort)) +
-          (fill === null ? 0 : GAP.length + width(contextText(fill)))
-    const modes = e.props.modes.reduce((sum, m) => sum + GAP.length + width(m), 0)
-    const bottom =
-      bars.length === 0
-        ? modes
-        : partWidth(current?.fiveHour ?? null, false) +
-          GAP.length +
-          partWidth(current?.sevenDay ?? null, true) +
-          modes
-    rightWidth = Math.max(top, bottom)
+          (fit.isEffortShown && shown.effort !== null ? 1 + width(shown.effort) : 0) +
+          (fit.context !== 'none' && fill !== null
+            ? GAP.length + width(contextText(fill, fit.context === 'whole'))
+            : 0)
+    const topFit = TOP_FITS.find(fit => topWidth(fit) <= room) ?? TOP_FITS.at(-1)!
+    // How wide this draws, for the title beside it (StatusLine)
+    await keepRightWidth($, Math.max(topWidth(topFit), bottomWidth(bottomFit)))
 
+    const bars = windows(bottomFit).map(([label, w, withDay]) => part(label, w, withDay, bottomFit))
+    const effort = topFit.isEffortShown ? (shown?.effort ?? null) : null
+    const shownFill = topFit.context === 'none' ? null : fill
     return (
       <Box flexDirection="column" alignItems="flex-end">
         {shown !== null && (
-          <Box flexDirection="row">
+          <Text wrap="truncate-end">
             <Text color={modelColor(shown.model)}>{shown.model}</Text>
-            {shown.effort !== null && <Text> </Text>}
-            {shown.effort !== null && effortLabel(shown.effort)}
-            {fill !== null && <Text>{'   '}</Text>}
-            {fill !== null && contextLabel(fill)}
-          </Box>
+            {effort !== null && <Text> </Text>}
+            {effort !== null && effortLabel(effort)}
+            {shownFill !== null && <Text>{GAP}</Text>}
+            {shownFill !== null && contextLabel(shownFill, topFit.context === 'whole')}
+          </Text>
         )}
         <Box flexDirection="row">
-          {bars.flatMap((p, i) => (i === 0 ? [p] : [<Text>{'   '}</Text>, p]))}
-          {bars.length > 0 && e.props.modes.length > 0 && <Text dimColor>{'   '}</Text>}
+          {bars.length > 0 && (
+            <Text wrap="truncate-end">
+              {bars.flatMap((p, i) => (i === 0 ? [p] : [<Text>{GAP}</Text>, p]))}
+            </Text>
+          )}
+          {bars.length > 0 && e.props.modes.length > 0 && <Text dimColor>{GAP}</Text>}
           {engine}
         </Box>
       </Box>
