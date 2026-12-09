@@ -45,6 +45,7 @@ const context = atom({ plugin: 'statusbar', key: 'context' } as const, null)
 const status = atom({ plugin: 'statusbar', key: 'status' } as const, null)
 const frame = atom({ plugin: 'statusbar', key: 'frame' } as const, -1)
 const minute = atom({ plugin: 'statusbar', key: 'minute' } as const, 0)
+const seeded = atom({ plugin: 'statusbar', key: 'seeded' } as const, false)
 
 // ---------------------------------------------------------------------------
 // Model and effort
@@ -182,8 +183,6 @@ let ticker: { cancel: () => void } | null = null
 let isTickerWanted = false
 let animatedEffort = ''
 let writtenFrame = Number.NaN
-let writtenStatus = '' // the status last handed to the footer
-let seenModel = '' // the model it named
 // A turn whose end never came (it should always come) stops animating anyway
 const ANIMATION_CAP_MS = 30 * 60 * 1000
 
@@ -441,6 +440,26 @@ async function refreshFromShared($: Engine): Promise<void> {
   await update($, limits, () => fresh)
 }
 
+// What a session starts with: the last known limits until its first report,
+// and the context its transcript left. On session.start, and again whenever
+// the state is found empty: it is the session's, and starts over on a
+// /resume or /clear, where no session.start fires.
+async function seed($: Engine): Promise<void> {
+  await update($, seeded, () => true)
+  compactAt = undefined
+  await refreshContext($)
+  sharedSeenMtime = 0
+  await refreshFromShared($)
+}
+
+let isSeeding = false
+async function seedIfEmpty($: Engine): Promise<void> {
+  if (isSeeding || (await read($, seeded))) return
+  isSeeding = true
+  // a drawing writes no state: after it
+  $.clock.after(0, () => void seed($).finally(() => (isSeeding = false)))
+}
+
 export const register: Register = (on, options) => {
   const {
     exportFile = '',
@@ -459,15 +478,10 @@ export const register: Register = (on, options) => {
   const reset = resetTime.trim().toLowerCase()
   resetShown = reset === 'clock' || reset === 'countdown' || reset === 'none' ? reset : 'both'
 
-  // A fresh session shows the last known limits until its first report, and
-  // the context its transcript left. Run again on every reload of the mod.
+  // Run again on every reload of the mod
   on('session.start', async ($, e, next) => {
     const result = await next(e)
-    compactAt = undefined
-    seenModel = ''
-    await refreshContext($)
-    sharedSeenMtime = 0
-    await refreshFromShared($)
+    await seed($)
     // A reload stops the timers of the code it replaces
     if (e.isInteractive) {
       $.clock.every(SHARED_CHECK_MS, () => void refreshFromShared($))
@@ -536,18 +550,19 @@ export const register: Register = (on, options) => {
       e.surface === 'terminal' && !e.props.isManaged ? parseStatus(e.props.text) : null
     if (read_ === null) return next(e)
     syncTicker($, read_.effort, e.props.isWorking)
-    const key = `${read_.model}\t${read_.effort}`
-    if (key !== writtenStatus) {
-      writtenStatus = key
+    await seedIfEmpty($)
+    // Compared with the state, not a copy of it here: a session's state starts
+    // empty, the status line's text the same as before
+    const written = await read($, status)
+    if (written?.model !== read_.model || written.effort !== read_.effort) {
       // Another model: another window and compaction window, asked at once
       // rather than after the next response
-      if (seenModel !== '' && read_.model !== seenModel) {
+      if (written !== null && read_.model !== written.model) {
         $.clock.after(0, () => {
           compactAt = undefined
           void refreshContext($)
         })
       }
-      seenModel = read_.model
       const shown: Status = { model: read_.model, effort: read_.effort }
       // a drawing writes no state: after it
       $.clock.after(0, () => void update($, status, () => shown))
@@ -585,6 +600,7 @@ export const register: Register = (on, options) => {
   // percentage go from grey to white the more is used; the context's too.
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     if (e.surface !== 'terminal') return next(e)
+    await seedIfEmpty($)
     const current = await read($, limits)
     const shown = await read($, status)
     if (current === null && shown === null) {

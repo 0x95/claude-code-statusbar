@@ -47,6 +47,12 @@ declare module 'claude-code' {
       frame: number
       /** Counts the wall-clock minutes, to redraw the reset countdowns. */
       minute: number
+      /**
+       * Set once the session's state is filled in (limits, context). The state
+       * starts over with a session (/resume, /clear), where no session.start
+       * fires: false then, and the footer fills it in again.
+       */
+      seeded: boolean
     }
   }
 }

@@ -51,14 +51,19 @@ function engine(on: any, files: Map<string, string>, runs: string[][], host = UN
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
   on('settings.read', () => ({ value: { prefersReducedMotion: reduced.motion } }))
-  on('session.measure', (_: any, e: any) => ({ changed: e.changed }))
+  // the status line's context is the one last measured
+  let live: any = { window: 1_000_000 }
+  on('session.measure', (_: any, e: any) => {
+    if (e.context) live = e.context
+    return { changed: e.changed }
+  })
   on('session.usage', (_: any, e: any) => {
     if (e.breakdown) compaction.asked++
     return {
     value: {
       startedAt: 0,
       context: {
-        window: 1_000_000,
+        ...live,
         ...(e.breakdown && compaction.at !== undefined && {
           breakdown: { rawMaxTokens: compaction.at, autocompactSource: 'settings' },
         }),
@@ -478,4 +483,42 @@ test('on Windows: the folder is shortened at its backslashes', async ($, on) => 
   expect(await drawn(200)).toBe('Title • ~\\Development\\.config\\projects\\statusbar')
   expect(await drawn(36)).toBe('Title • ~\\D\\.c\\p\\statusbar')
   expect(await drawn(28)).toBe('Title • …\\statusbar')
+})
+
+test('after a /resume the state starts over, and the footer fills it in again', async ($, on) => {
+  const files = new Map([[SHARED, json({ used_percentage: 17, resets_at: NOW + 3600 }, null)]])
+  const clock = engine(on, files, [])
+  on('fs.stat', () => ({ value: { kind: 'file', size: 30, mtimeMs: 1, isLink: false } }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  // A /resume: the mod's values read as never written (at their versions, so
+  // writes still land), and no session.start fires
+  const wiped = new Set<string>()
+  on('state.get', async (_: any, e: any, next: any) => {
+    const got = await next(e)
+    return e.plugin === 'statusbar' && wiped.has(e.key) ? { value: { version: got.value.version } } : got
+  })
+  on('state.set', (_: any, e: any, next: any) => {
+    wiped.delete(e.key)
+    return next(e)
+  })
+  const drawn = async () => {
+    const ui = await $.ui.mount(MODE as any)
+    await clock.settle()
+    const texts = await Promise.all(
+      [/^Opus 5\.5$/, /^high$/, /^120k$/, / 17%/].map(async text => !!(await ui.find({ type: 'Text', text }))),
+    )
+    await ui.unmount()
+    return texts
+  }
+
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false } as any)
+  await ($.session as any).measure(measure([], { tokens: 120_000, window: 1_000_000, percent: 12 }))
+  let line = await feed($, clock, 'Opus 5.5\thigh')
+  expect(await drawn()).toEqual([true, true, true, true])
+  await line.unmount()
+
+  for (const key of ['limits', 'context', 'status', 'seeded']) wiped.add(key)
+  line = await feed($, clock, 'Opus 5.5\thigh') // the same text as before
+  expect(await drawn()).toEqual([true, true, true, true])
+  await line.unmount()
 })
