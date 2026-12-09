@@ -668,3 +668,13 @@ test("the title is drawn again when the right column's width changes", async ($,
   await ui.unmount()
   await line.unmount()
 })
+
+test('a plan without the 5h limit: the week stays in the narrowest terminal', async ($, on) => {
+  engine(on, new Map(), [])
+  await ($.session as any).measure(measure([REPORT[1]]))
+  const ui = await $.ui.mount({ ...MODE, viewport: { columns: 30, rows: 40 } } as any)
+  expect(await ui.find({ type: 'Text', text: /^7d $/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^11%$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^5h $/ })).toBeFalsy()
+  await ui.unmount()
+})

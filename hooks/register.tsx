@@ -800,8 +800,9 @@ export const register: Register = (on, options) => {
 
     type Shown = readonly [label: string, w: Window, withDay: boolean]
     const windows = (fit: BottomFit): Shown[] => {
-      const week = fit.isWeekShown ? (current?.sevenDay ?? null) : null
       const five = current?.fiveHour ?? null
+      // the week gives way to the 5h only: a plan without one keeps it
+      const week = fit.isWeekShown || five === null ? (current?.sevenDay ?? null) : null
       return [
         ...(five === null ? [] : [['5h', five, false] as const]),
         ...(week === null ? [] : [['7d', week, true] as const]),
