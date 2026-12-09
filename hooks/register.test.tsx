@@ -31,6 +31,11 @@ const at = (s: number) => new Date(s * 1000).toISOString()
 const json = (five: unknown, seven: unknown, updated = NOW) =>
   `${JSON.stringify({ five_hour: five, seven_day: seven, updated_at: updated })}\n`
 
+// What the session command was handed (CLAUDE_STATUSBAR), run by run, and
+// how long each run takes
+const handed: string[] = []
+const runDelay = { ms: 0 }
+
 const UNIX = { platform: 'macos', env: { HOME: '/home/me' } as Record<string, string> }
 
 function engine(on: any, files: Map<string, string>, runs: string[][], host = UNIX) {
@@ -50,10 +55,21 @@ function engine(on: any, files: Map<string, string>, runs: string[][], host = UN
     files.set(e.path, e.text)
     return { value: undefined }
   })
-  on('process.run', (_: any, e: any) => {
+  handed.length = 0
+  runDelay.ms = 0
+  on('process.run', async (_: any, e: any) => {
     runs.push([...e.argv])
+    const text = e.init?.env?.CLAUDE_STATUSBAR
+    if (text !== undefined) {
+      expect(e.init.stdin).toBe(text)
+      // a slow command: what it was handed counts when it is done
+      if (runDelay.ms > 0) await clock.sleep(runDelay.ms)
+      handed.push(text)
+    }
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
   })
+  on('session.id', () => ({ value: 'session-1' }))
+  on('session.end', (_: any, e: any) => ({ sessionId: e.sessionId }))
   on('settings.read', () => ({ value: { prefersReducedMotion: reduced.motion } }))
   on('classic.UserPromptSubmit', () => ({}))
   on('classic.Stop', () => ({}))
@@ -678,3 +694,202 @@ test('a plan without the 5h limit: the week stays in the narrowest terminal', as
   expect(await ui.find({ type: 'Text', text: /^5h $/ })).toBeFalsy()
   await ui.unmount()
 })
+
+// The session export: what the footer shows, handed to a command
+const FEED = 'Opus 5.5\thigh\tFix it\t/home/me/code/app'
+// past the session export's 25 ms
+const SOON = 50
+const handedJson = () => handed.map(t => (t === '' ? '' : JSON.parse(t)))
+const fed = async ($: any, clock: any, text: string) => {
+  const line = await $.ui.mount(statusLine(text) as any)
+  expect(await line.keepsBeneath()).toBe(false)
+  await clock.settle()
+  return line
+}
+
+test(
+  'the session command is handed what the footer shows, once per change',
+  { options: { sessionCommand: 'show-it' } },
+  async ($, on) => {
+    const runs: string[][] = []
+    const clock = engine(on, new Map(), runs)
+    on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+    await $.session.start({ cwd: '/', surface: null, isInteractive: true } as any)
+    const line = await fed($, clock, FEED)
+    await ($ as any).classic.UserPromptSubmit({ prompt: 'hi', permission_mode: 'auto' })
+    await clock.advance(SOON)
+    const before = handed.length
+    // one response: its context and its limits go in one run
+    await ($.session as any).measure(measure(REPORT, { tokens: 241_700, window: 1_000_000 }))
+    await clock.advance(SOON)
+    expect(handed.length).toBe(before + 1)
+    expect(runs.at(-1)).toEqual(['/bin/sh', '-c', 'show-it'])
+    expect(handedJson().at(-1)).toEqual({
+      v: 1,
+      session: 'session-1',
+      model: 'Opus 5.5',
+      effort: 'high',
+      mode: 'auto',
+      title: 'Fix it',
+      folder: '/home/me/code/app',
+      context: { tokens: 241_700, window: 1_000_000 },
+      five_hour: { used_percentage: 84, resets_at: NOW + 3600 },
+      seven_day: { used_percentage: 11, resets_at: NOW + 200000 },
+    })
+    const after = handed.length
+
+    // the same figures: nothing run
+    await ($.session as any).measure(measure(REPORT, { tokens: 241_700, window: 1_000_000 }))
+    await clock.advance(SOON)
+    expect(handed.length).toBe(after)
+
+    // another effort: run at once, with it
+    await line.unmount()
+    const again = await fed($, clock, FEED.replace('high', 'max'))
+    await clock.advance(SOON)
+    expect(handed.length).toBe(after + 1)
+    expect(handedJson().at(-1).effort).toBe('max')
+
+    // the session ends: handed nothing, for its reader to clear
+    await ($.session as any).end({ reason: 'prompt_input_exit', sessionId: 'session-1' })
+    expect(handed.at(-1)).toBe('')
+    await again.unmount()
+  },
+)
+
+test(
+  'a non-interactive session (claude -p) never runs the session command',
+  { options: { sessionCommand: 'show-it' } },
+  async ($, on) => {
+    const runs: string[][] = []
+    const clock = engine(on, new Map(), runs)
+    on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+    await $.session.start({ cwd: '/', surface: null, isInteractive: false } as any)
+    const line = await fed($, clock, FEED)
+    await ($ as any).classic.UserPromptSubmit({ prompt: 'hi', permission_mode: 'default' })
+    await ($.session as any).measure(measure(REPORT, { tokens: 66_456, window: 200_000 }))
+    await clock.advance(SOON)
+    await ($.session as any).end({ reason: 'other', sessionId: 'session-1' })
+    expect(handed).toEqual([])
+    expect(runs.filter(r => r.includes('show-it'))).toEqual([])
+    await line.unmount()
+  },
+)
+
+test(
+  'what the status line read before the session started is handed over at the start',
+  { options: { sessionCommand: 'show-it' } },
+  async ($, on) => {
+    const clock = engine(on, new Map(), [])
+    on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+    // drawn before session.start: not handed over yet
+    const line = await fed($, clock, FEED)
+    await clock.advance(SOON)
+    expect(handed).toEqual([])
+    await $.session.start({ cwd: '/', surface: null, isInteractive: true } as any)
+    await clock.advance(SOON)
+    expect(handed.length).toBe(1)
+    expect(handedJson()[0]).toMatchObject({ model: 'Opus 5.5', effort: 'high', title: 'Fix it' })
+    await line.unmount()
+  },
+)
+
+test(
+  "the session's end goes last: after a run still going, never before",
+  { options: { sessionCommand: 'show-it' } },
+  async ($, on) => {
+    const clock = engine(on, new Map(), [])
+    on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+    await $.session.start({ cwd: '/', surface: null, isInteractive: true } as any)
+    runDelay.ms = 1000
+    const line = await fed($, clock, FEED)
+    await clock.advance(SOON) // its first run starts, and takes a second
+    expect(handed).toEqual([])
+    const ending = ($.session as any).end({ reason: 'prompt_input_exit', sessionId: 'session-1' })
+    await clock.advance(2000)
+    await ending
+    expect(handed.length).toBe(2)
+    expect(handed.at(-1)).toBe('')
+    await line.unmount()
+  },
+)
+
+test(
+  'a change queued as the session ends is dropped',
+  { options: { sessionCommand: 'show-it' } },
+  async ($, on) => {
+    const clock = engine(on, new Map(), [])
+    on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+    await $.session.start({ cwd: '/', surface: null, isInteractive: true } as any)
+    const line = await fed($, clock, FEED)
+    await clock.advance(SOON)
+    // a turn ends, and the session with it before its change goes out
+    await ($ as any).classic.Stop({ stop_hook_active: false, permission_mode: 'plan' })
+    await ($.session as any).end({ reason: 'prompt_input_exit', sessionId: 'session-1' })
+    await clock.advance(SOON)
+    expect(handed.at(-1)).toBe('')
+    expect(handedJson().filter(h => h !== '' && h.mode === 'plan')).toEqual([])
+    await line.unmount()
+  },
+)
+
+test('no session command: nothing run', async ($, on) => {
+  const runs: string[][] = []
+  const clock = engine(on, new Map(), runs)
+  const line = await fed($, clock, FEED)
+  await ($.session as any).measure(measure(REPORT))
+  await clock.advance(SOON)
+  expect(runs).toEqual([])
+  await line.unmount()
+})
+
+// Hidden, the status line's row is answered with an empty Box, the API's
+// way to hide it (gone outside fullscreen; in fullscreen Claude Code keeps a
+// command's row, blank), and the text is still read for the export
+test(
+  'footer hidden: an empty status line row, its text still handed over',
+  { options: { footer: 'hidden', sessionCommand: 'show-it' } },
+  async ($, on) => {
+    const clock = engine(on, new Map(), [])
+    on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+    await $.session.start({ cwd: '/', surface: null, isInteractive: true } as any)
+    const line = await $.ui.mount(statusLine(FEED) as any)
+    expect(await line.keepsBeneath()).toBe(false)
+    const drawn = (await line.find({ type: 'Box' })) as any
+    expect(drawn?.children ?? []).toEqual([])
+    expect(await line.findAll({ type: 'Text' })).toEqual([])
+    await clock.advance(SOON)
+    expect(handedJson().at(-1)).toMatchObject({
+      model: 'Opus 5.5',
+      effort: 'high',
+      title: 'Fix it',
+      folder: '/home/me/code/app',
+    })
+    await line.unmount()
+  },
+)
+
+// The footer left to what the session command feeds: the option, or the
+// environment over it
+for (const [name, options, env, isHidden] of [
+  ['the option', { footer: 'hidden' }, {}, true],
+  ['the environment', {}, { CLAUDE_STATUSBAR_FOOTER: 'hidden' }, true],
+  ['the environment over the option', { footer: 'hidden' }, { CLAUDE_STATUSBAR_FOOTER: 'shown' }, false],
+] as const) {
+  test(`footer ${isHidden ? 'hidden' : 'shown'} by ${name}`, { options }, async ($, on) => {
+    const clock = engine(on, new Map(), [], { platform: 'macos', env: { HOME: '/home/me', ...env } })
+    const line = await $.ui.mount(statusLine(FEED) as any)
+    expect(await line.keepsBeneath()).toBe(false)
+    await clock.settle()
+    await ($.session as any).measure(measure(REPORT))
+    const ui = await $.ui.mount(MODE as any)
+    const ours = async () => [
+      ...((await line.findAll({ type: 'Text' })) as any[]),
+      ...((await ui.findAll({ type: 'Text' })) as any[]),
+    ]
+    if (isHidden) expect(await ours()).toEqual([])
+    else expect((await ours()).length).toBeGreaterThan(0)
+    await ui.unmount()
+    await line.unmount()
+  })
+}

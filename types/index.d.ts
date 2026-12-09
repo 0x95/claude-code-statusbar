@@ -65,6 +65,11 @@ declare module 'claude-code' {
        */
       mode: string | null
       /**
+       * The session's title and folder, as the status line last printed
+       * them; null before it ran.
+       */
+      place: { title: string | null; folder: string | null } | null
+      /**
        * How wide the footer's right column last drew, in columns: the title
        * and the folder take what it leaves.
        */

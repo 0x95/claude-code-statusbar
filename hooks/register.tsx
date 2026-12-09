@@ -34,9 +34,15 @@ import type { ContextFill, Limits, Status, Window } from '../types'
 // a minute. The same JSON can be exported to a file of the user's and a
 // command run when a figure changes (options `exportFile`, `exportCommand`).
 //
+// Everything the footer shows can also be handed to a command of the user's
+// whenever it changes (option `sessionCommand`, see "Session export"), and
+// the footer left to whatever that command feeds (option `footer`, or
+// CLAUDE_STATUSBAR_FOOTER in the environment).
+//
 // Cost: one `jq` per status line run (Claude Code's schedule, debounced by
 // 300 ms); a stat of the shared file once a minute in an interactive session;
-// the export command only when a figure changes. The effort's animation
+// the export command only when a figure changes; the session command only
+// when what it is handed changes, one run at a time. The effort's animation
 // ticks every 100 ms only while a turn runs at xhigh or max, and redraws the
 // footer's right only when a letter changes colour.
 
@@ -49,6 +55,7 @@ const seeded = atom({ plugin: 'statusbar', key: 'seeded' } as const, false)
 const hint = atom({ plugin: 'statusbar', key: 'hint' } as const, 0)
 const mode = atom({ plugin: 'statusbar', key: 'mode' } as const, null)
 const right = atom({ plugin: 'statusbar', key: 'right' } as const, 64)
+const place = atom({ plugin: 'statusbar', key: 'place' } as const, null)
 
 // ---------------------------------------------------------------------------
 // Model and effort
@@ -274,6 +281,7 @@ async function setContext(
   const old = await read($, context)
   if (old?.tokens === fill.tokens && old.window === fill.window) return
   await update($, context, () => fill)
+  queueSession($)
 }
 
 // The context as the status line has it now (no measuring: 0-1 ms)
@@ -386,7 +394,9 @@ function hintWidth(text: string, tail: string | undefined): number {
 async function keepMode($: Engine, e: { permission_mode?: string; agent_id?: string }): Promise<void> {
   const permission = e.permission_mode
   if (e.agent_id !== undefined || typeof permission !== 'string') return
-  if (permission !== (await read($, mode))) await update($, mode, () => permission)
+  if (permission === (await read($, mode))) return
+  await update($, mode, () => permission)
+  queueSession($)
 }
 
 // The widths each side of the footer draws by, kept for the other side's
@@ -444,6 +454,8 @@ type Options = {
   showTitle: boolean
   showFolder: boolean
   resetTime: string
+  sessionCommand: string
+  footer: string
 }
 
 function windowOfJson(value: unknown): Window | null {
@@ -521,6 +533,7 @@ async function refreshFromShared($: Engine): Promise<void> {
   const fresh = parseLimits(await readText($, path))
   if (fresh === null || sameLimits(await read($, limits), fresh)) return
   await update($, limits, () => fresh)
+  queueSession($)
 }
 
 // What a session starts with: the last known limits until its first report,
@@ -543,6 +556,110 @@ async function seedIfEmpty($: Engine): Promise<void> {
   $.clock.after(0, () => void seed($).finally(() => (isSeeding = false)))
 }
 
+// ---------------------------------------------------------------------------
+// Session export: what the footer shows, for anything else to show
+//
+// {"v":1,"session":"…","model":"Opus 5.5","effort":"xhigh","mode":"auto",
+//  "title":"Fix footer layout","folder":"/Users/me/project",
+//  "context":{"tokens":241700,"window":400000},
+//  "five_hour":{"used_percentage":17,"resets_at":1796766000},
+//  "seven_day":{"used_percentage":11,"resets_at":1797159600}}
+//
+// (a part not known yet is null). Option `sessionCommand` runs in sh (or
+// PowerShell) with it in CLAUDE_STATUSBAR and on its standard input, in the
+// environment Claude Code runs in, whenever it changes: SESSION_DELAY_MS
+// after the change, so that a response's context and limits go in one run,
+// one run at a time, and never twice with the same text. When the session
+// ends it runs once more with CLAUDE_STATUSBAR empty, for its reader to
+// clear what it shows. Only an interactive session runs it: a `claude -p`
+// started from one inherits its environment, and would overwrite what the
+// interactive one handed over.
+
+const SESSION_DELAY_MS = 25
+let sessionCommand = ''
+// Set by session.start (once per process, and on every reload of the mod);
+// until then nothing is handed over
+let isInteractiveSession = false
+
+async function sessionJson($: Engine): Promise<string> {
+  const shown = await read($, status)
+  const placed = await read($, place)
+  const fill = await read($, context)
+  const current = await read($, limits)
+  const w = (x: Window | null | undefined) =>
+    x == null ? null : { used_percentage: x.used, resets_at: x.resetsAt }
+  return JSON.stringify({
+    v: 1,
+    session: await $.session.id().catch(() => null),
+    model: shown?.model ?? null,
+    effort: shown?.effort ?? null,
+    mode: await read($, mode),
+    title: placed?.title ?? null,
+    folder: placed?.folder ?? null,
+    context: fill === null ? null : { tokens: fill.tokens, window: fill.window },
+    five_hour: w(current?.fiveHour),
+    seven_day: w(current?.sevenDay),
+  })
+}
+
+// The text the command was last handed and took (exit code 0). Runs go one
+// after another, in the order they were asked for, so the empty text of a
+// session's end is never overtaken by an earlier one still running.
+let sessionSent: string | undefined
+let sessionRuns: Promise<void> = Promise.resolve()
+// Bumped when a session ends: a change queued before it is dropped
+let sessionEpoch = 0
+let isSessionQueued = false
+
+function handOver($: Engine, textOf: () => Promise<string>, timeoutMs = 5000): Promise<void> {
+  sessionRuns = sessionRuns.then(async () => {
+    const text = await textOf()
+    // the end's empty text only clears what was handed over
+    if (text === sessionSent || (text === '' && sessionSent === undefined)) return
+    const argv = [...(await shell($)), sessionCommand]
+    const done = await $.process
+      .run(argv, { env: { CLAUDE_STATUSBAR: text }, stdin: text, timeoutMs })
+      .catch(() => null)
+    if (done?.exitCode === 0) sessionSent = text
+  })
+  return sessionRuns
+}
+
+// After a change to anything the export holds: the text is made when its run
+// comes, so it is the latest
+function queueSession($: Engine): void {
+  if (sessionCommand === '' || !isInteractiveSession || isSessionQueued) return
+  isSessionQueued = true
+  const epoch = sessionEpoch
+  $.clock.after(SESSION_DELAY_MS, () => {
+    if (epoch !== sessionEpoch) return
+    isSessionQueued = false
+    void handOver($, () => sessionJson($))
+  })
+}
+
+async function endSession($: Engine): Promise<void> {
+  sessionEpoch++
+  isSessionQueued = false
+  if (sessionCommand === '' || !isInteractiveSession) return
+  // short: Claude Code waits on it to exit
+  await handOver($, async () => '', 2000)
+}
+
+// The footer: drawn, or left to what the session command feeds. The
+// environment's CLAUDE_STATUSBAR_FOOTER ("shown" or "hidden") wins over the
+// option, so a terminal app can claim it for the sessions it runs.
+let footerOption = 'shown'
+let footerHidden: Promise<boolean> | undefined
+const isFooterHidden = ($: Engine) =>
+  (footerHidden ??= $.env
+    .get('CLAUDE_STATUSBAR_FOOTER')
+    .catch(() => undefined)
+    .then(value => {
+      const chosen = value?.trim().toLowerCase()
+      return (chosen === 'shown' || chosen === 'hidden' ? chosen : footerOption) === 'hidden'
+    }))
+
 export const register: Register = (on, options) => {
   const {
     exportFile = '',
@@ -552,7 +669,11 @@ export const register: Register = (on, options) => {
     showTitle = true,
     showFolder = true,
     resetTime = 'both',
+    sessionCommand: command = '',
+    footer = 'shown',
   } = options as Partial<Options>
+  sessionCommand = command.trim()
+  footerOption = footer.trim().toLowerCase() === 'hidden' ? 'hidden' : 'shown'
   isLiveWindow = contextWindow.trim().toLowerCase() !== 'startup'
   // booleans: Claude Code refuses any other value for them
   isModelColored = modelColors !== false
@@ -564,17 +685,22 @@ export const register: Register = (on, options) => {
   // Run again on every reload of the mod
   on('session.start', async ($, e, next) => {
     const result = await next(e)
+    isInteractiveSession = e.isInteractive
+    // What changed before this (the status line drawn first) was not handed
+    // over: hand the whole of it now, once (the same text is never sent twice)
+    queueSession($)
     await seed($)
     // A reload stops the timers of the code it replaces
     if (e.isInteractive) {
       $.clock.every(SHARED_CHECK_MS, () => void refreshFromShared($))
-      await startMinuteTick($)
+      if (!(await isFooterHidden($))) await startMinuteTick($)
     }
     return result
   })
 
   on('session.end', async ($, e, next) => {
     stopTicker($)
+    await endSession($)
     return next(e)
   })
 
@@ -614,6 +740,7 @@ export const register: Register = (on, options) => {
 
     if (isChanged || (await read($, limits)) === null) {
       await update($, limits, () => fresh)
+      queueSession($)
     }
     // Not awaited: a slow command never holds up the hook. The options come
     // only from user, flag or policy settings, never a project's.
@@ -637,20 +764,32 @@ export const register: Register = (on, options) => {
     // Compared with the state, not a copy of it here: a session's state starts
     // empty, the status line's text the same as before
     const written = await read($, status)
-    if (written?.model !== read_.model || written.effort !== read_.effort) {
-      // Another model: another window and compaction window, asked at once
-      // rather than after the next response
-      if (written !== null && read_.model !== written.model) {
-        $.clock.after(0, () => {
-          compactAt = undefined
-          void refreshContext($)
-        })
-      }
+    const placed = await read($, place)
+    const isStatusNew = written?.model !== read_.model || written.effort !== read_.effort
+    const isPlaceNew = placed?.title !== read_.title || placed.folder !== read_.folder
+    // Another model: another window and compaction window, asked at once
+    // rather than after the next response
+    const isModelNew = written !== null && read_.model !== written.model
+    if (isStatusNew || isPlaceNew) {
       const shown: Status = { model: read_.model, effort: read_.effort }
+      const at = { title: read_.title, folder: read_.folder }
       // a drawing writes no state: after it
-      $.clock.after(0, () => void update($, status, () => shown))
+      $.clock.after(0, async () => {
+        if (isStatusNew) await update($, status, () => shown)
+        if (isPlaceNew) await update($, place, () => at)
+        queueSession($)
+        if (isModelNew) {
+          compactAt = undefined
+          await refreshContext($)
+        }
+      })
     }
     const { Box, Text } = $.ui.resolve(e)
+    // Left to what the session command feeds: an empty Box, the API's way to
+    // hide the row. In fullscreen Claude Code keeps one row for a command of
+    // the person's settings, blank, whatever a hook answers (minHeight 1 for
+    // a plugin's drawing, a blank row for the engine's own); nothing removes it.
+    if (await isFooterHidden($)) return <Box />
     const fullTitle = isTitleShown ? read_.title : null
     const fullFolder = isFolderShown ? read_.folder : null
     if (fullTitle === null && fullFolder === null) return <Box />
@@ -694,7 +833,7 @@ export const register: Register = (on, options) => {
   // The hint line ("⏵⏵ auto mode on (shift+tab to cycle)") is drawn as the
   // engine draws it; only its width is kept, for the right column's room
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
-    if (e.surface !== 'terminal') return next(e)
+    if (e.surface !== 'terminal' || (await isFooterHidden($))) return next(e)
     await keepHintWidth($, hintWidth(e.props.hint, e.props.tail))
     return next(e)
   })
@@ -705,6 +844,8 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     if (e.surface !== 'terminal') return next(e)
     await seedIfEmpty($)
+    // left to what the session command feeds: the engine's own labels alone
+    if (await isFooterHidden($)) return next(e)
     const current = await read($, limits)
     const shown = await read($, status)
     if (current === null && shown === null) {

@@ -6,7 +6,7 @@
   },
   "repository": "https://github.com/0x95/claude-code-statusbar",
   "version": "1.0.0",
-  "description": "Fills the empty right of Claude Code's prompt footer: model, live effort, context fill and plan limits",
+  "description": "Fills the empty right of Claude Code's prompt footer: model, live effort, context fill and plan limits, and hands them to any command",
   "license": "MIT",
   "network": {
     "hosts": []
@@ -61,6 +61,20 @@
       "description": "What follows each limit bar: \"both\" the time it resets and how long until then (\"19:00 (2h14m)\"), \"clock\" the time only, \"countdown\" how long only, \"none\" nothing.",
       "required": false,
       "default": "both"
+    },
+    "sessionCommand": {
+      "type": "string",
+      "title": "Session command",
+      "description": "Run with /bin/sh (PowerShell on Windows) whenever what the footer shows changes, with it as JSON in CLAUDE_STATUSBAR and on standard input; once more with it empty when the session ends. Empty: off.",
+      "required": false,
+      "default": ""
+    },
+    "footer": {
+      "type": "string",
+      "title": "Footer",
+      "description": "\"shown\" draws the footer, \"hidden\" leaves it to what the session command feeds. CLAUDE_STATUSBAR_FOOTER in the environment wins over it.",
+      "required": false,
+      "default": "shown"
     }
   }
 }
