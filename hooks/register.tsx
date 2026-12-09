@@ -44,6 +44,7 @@ const limits = atom({ plugin: 'statusbar', key: 'limits' } as const, null)
 const context = atom({ plugin: 'statusbar', key: 'context' } as const, null)
 const status = atom({ plugin: 'statusbar', key: 'status' } as const, null)
 const frame = atom({ plugin: 'statusbar', key: 'frame' } as const, -1)
+const minute = atom({ plugin: 'statusbar', key: 'minute' } as const, 0)
 
 // ---------------------------------------------------------------------------
 // Model and effort
@@ -286,10 +287,55 @@ function shade(used: number): string {
 }
 
 // "19:02", or "Fri 10:00" with the day, in local time
-function resetLabel(epoch: number, withDay: boolean): string {
+function clockLabel(epoch: number, withDay: boolean): string {
   const d = new Date(epoch * 1000)
   const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
   return withDay ? `${DAYS[d.getDay()]} ${time}` : time
+}
+
+// How long until then, in whole minutes rounded up: "2d07h", "2h14m", "9m"
+function countdownLabel(seconds: number): string {
+  const total = Math.max(1, Math.ceil(seconds / 60))
+  const days = Math.floor(total / 1440)
+  const hours = Math.floor((total % 1440) / 60)
+  const minutes = total % 60
+  if (days > 0) return `${days}d${String(hours).padStart(2, '0')}h`
+  if (hours > 0) return `${hours}h${String(minutes).padStart(2, '0')}m`
+  return `${minutes}m`
+}
+
+// What follows a bar: "19:02 (2h14m)", one of the two, or nothing
+type ResetShown = 'both' | 'clock' | 'countdown' | 'none'
+let resetShown: ResetShown = 'both'
+const isCountdownShown = () => resetShown === 'both' || resetShown === 'countdown'
+
+function resetLabel(epoch: number, withDay: boolean, now: number): string | null {
+  switch (resetShown) {
+    case 'none':
+      return null
+    case 'clock':
+      return clockLabel(epoch, withDay)
+    case 'countdown':
+      return countdownLabel(epoch - now)
+    default:
+      return `${clockLabel(epoch, withDay)} (${countdownLabel(epoch - now)})`
+  }
+}
+
+// The countdowns move once a minute, on the minute: one redraw of the
+// footer's right, only in a session that shows them
+const MINUTE_MS = 60 * 1000
+let isMinuteTicking = false
+
+async function startMinuteTick($: Engine): Promise<void> {
+  if (isMinuteTicking || !isCountdownShown()) return
+  isMinuteTicking = true
+  const tick = () => void update($, minute, n => n + 1)
+  const now = await $.clock.now()
+  $.clock.after(MINUTE_MS - (now % MINUTE_MS), () => {
+    tick()
+    $.clock.every(MINUTE_MS, tick)
+  })
 }
 
 type Options = {
@@ -299,6 +345,7 @@ type Options = {
   modelColors: boolean
   showTitle: boolean
   showFolder: boolean
+  resetTime: string
 }
 
 function windowOfJson(value: unknown): Window | null {
@@ -386,12 +433,15 @@ export const register: Register = (on, options) => {
     modelColors = true,
     showTitle = true,
     showFolder = true,
+    resetTime = 'both',
   } = options as Partial<Options>
   isLiveWindow = contextWindow.trim().toLowerCase() !== 'startup'
   // booleans: Claude Code refuses any other value for them
   isModelColored = modelColors !== false
   isTitleShown = showTitle !== false
   isFolderShown = showFolder !== false
+  const reset = resetTime.trim().toLowerCase()
+  resetShown = reset === 'clock' || reset === 'countdown' || reset === 'none' ? reset : 'both'
 
   // A fresh session shows the last known limits until its first report, and
   // the context its transcript left. Run again on every reload of the mod.
@@ -403,7 +453,10 @@ export const register: Register = (on, options) => {
     sharedSeenMtime = 0
     await refreshFromShared($)
     // A reload stops the timers of the code it replaces
-    if (e.isInteractive) $.clock.every(SHARED_CHECK_MS, () => void refreshFromShared($))
+    if (e.isInteractive) {
+      $.clock.every(SHARED_CHECK_MS, () => void refreshFromShared($))
+      await startMinuteTick($)
+    }
     return result
   })
 
@@ -525,6 +578,8 @@ export const register: Register = (on, options) => {
     }
     const fill = await read($, context)
     const { Box, Text } = $.ui.resolve(e)
+    // read so that the countdowns, and a window that resets, redraw on the minute
+    if (isCountdownShown()) await read($, minute)
     const now = (await $.clock.now()) / 1000
     // the frame is read only at an animated level, so nothing else redraws on it
     const at = isAnimated(shown?.effort ?? null) ? await read($, frame) : -1
@@ -579,15 +634,14 @@ export const register: Register = (on, options) => {
       const used = isReset ? 0 : w.used
       const color = shade(used)
       const filled = Math.min(BAR, Math.max(0, Math.round(used / 10)))
+      const reset = isReset || w.resetsAt === null ? null : resetLabel(w.resetsAt, withDay, now)
       return (
         <Text>
           <Text dimColor>{label} </Text>
           <Text color={color}>{'━'.repeat(filled)}</Text>
           <Text color={TRACK}>{'━'.repeat(BAR - filled)}</Text>
           <Text color={color}> {used}%</Text>
-          {!isReset && w.resetsAt !== null && (
-            <Text dimColor>{`  ${resetLabel(w.resetsAt, withDay)}`}</Text>
-          )}
+          {reset !== null && <Text dimColor>{`  ${reset}`}</Text>}
         </Text>
       )
     }
@@ -603,8 +657,8 @@ export const register: Register = (on, options) => {
       if (w === null) return -GAP.length
       const isReset = w.resetsAt !== null && w.resetsAt <= now
       const used = isReset ? 0 : w.used
-      const reset = !isReset && w.resetsAt !== null ? 2 + width(resetLabel(w.resetsAt, withDay)) : 0
-      return 3 + BAR + width(` ${used}%`) + reset
+      const label = isReset || w.resetsAt === null ? null : resetLabel(w.resetsAt, withDay, now)
+      return 3 + BAR + width(` ${used}%`) + (label === null ? 0 : 2 + width(label))
     }
     const top =
       shown === null

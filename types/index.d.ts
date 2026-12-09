@@ -45,6 +45,8 @@ declare module 'claude-code' {
        * the glint is on (-1 past the word), for `max` the rainbow's shift.
        */
       frame: number
+      /** Counts the wall-clock minutes, to redraw the reset countdowns. */
+      minute: number
     }
   }
 }

@@ -394,3 +394,55 @@ test("another session's report is taken up from the shared file", async ($, on) 
   expect(await ui.find({ type: 'Text', text: / 55%/ })).toBeTruthy()
   await ui.unmount()
 })
+
+// The reset after each bar: 5h in 1 h, 7d in 2 d 7 h 33 m 20 s
+const resets = async (_: any, ui: any) => {
+  const all = await ui.findAll({ type: 'Text', text: /^ {2}\S/ })
+  return all.map((t: any) => t.text.trim())
+}
+const clockAt = (s: number, withDay: boolean) => {
+  const d = new Date(s * 1000)
+  const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  return withDay ? `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${time}` : time
+}
+
+for (const [resetTime, drawn] of [
+  [undefined, [`${clockAt(NOW + 3600, false)} (1h00m)`, `${clockAt(NOW + 200000, true)} (2d07h)`]],
+  ['clock', [clockAt(NOW + 3600, false), clockAt(NOW + 200000, true)]],
+  ['countdown', ['1h00m', '2d07h']],
+  ['none', []],
+] as const) {
+  test(
+    `resetTime ${resetTime ?? 'default'}: ${drawn.join(', ') || 'nothing'} after the bars`,
+    { options: resetTime === undefined ? {} : { resetTime } },
+    async ($, on) => {
+      engine(on, new Map(), [])
+      await ($.session as any).measure(measure(REPORT))
+      const ui = await $.ui.mount(MODE as any)
+      expect(await resets($, ui)).toEqual(drawn)
+      await ui.unmount()
+    },
+  )
+}
+
+test('the countdown moves on the minute, and a reset window shows 0%', async ($, on) => {
+  const clock = engine(on, new Map(), [])
+  on('fs.stat', () => ({ value: { kind: 'file', size: 30, mtimeMs: 1, isLink: false } }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: null, isInteractive: true } as any)
+  await ($.session as any).measure(
+    measure([{ kind: 'five_hour', percentUsed: 40, resetsAt: at(NOW + 3600) }]),
+  )
+  const ui = await $.ui.mount(MODE as any)
+  expect(await resets($, ui)).toEqual([`${clockAt(NOW + 3600, false)} (1h00m)`])
+
+  await clock.advance(40_000) // NOW is 20 s past a minute: 59 m 20 s left
+  expect(await resets($, ui)).toEqual([`${clockAt(NOW + 3600, false)} (1h00m)`])
+  await clock.advance(60_000) // 58 m 20 s
+  expect(await resets($, ui)).toEqual([`${clockAt(NOW + 3600, false)} (59m)`])
+
+  await clock.advance(3540_000) // the first minute past the reset
+  expect(await resets($, ui)).toEqual([])
+  expect(await ui.find({ type: 'Text', text: / 0%/ })).toBeTruthy()
+  await ui.unmount()
+})

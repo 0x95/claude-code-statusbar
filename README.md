@@ -1,6 +1,6 @@
 # claude-code-statusbar
 
-A small [Claude Code](https://code.claude.com) mod that puts useful info in the prompt footer instead of leaving it empty: the session's title (as the terminal tab shows it) and folder, the model, its effort, how full the context is (against the auto-compact window, if you set one with `/autocompact`), and your plan's 5-hour and weekly limits.
+A small [Claude Code](https://code.claude.com) mod that puts useful info in the prompt footer instead of leaving it empty: the session's title (as the terminal tab shows it) and folder, the model, its effort, how full the context is (against the auto-compact window, if you set one with `/autocompact`), and your plan's 5-hour and weekly limits with when they reset.
 
 ![screenshot](docs/screenshot.png)
 
@@ -39,6 +39,7 @@ Set in `~/.claude/settings.json`, under `pluginConfigs.statusbar.options`:
 | `contextWindow` | `"live"` | When to look up the auto-compact window the context is drawn against. `"live"`: after every response (about 10 ms). `"startup"`: when the session starts and when the model changes, so an `/autocompact` in between shows after a restart or `/reload-plugins`. |
 | `showTitle` | `true` | Show the session's title (as the terminal tab shows it) on the left. |
 | `showFolder` | `true` | Show the folder the session works in on the left. |
+| `resetTime` | `"both"` | What follows each limit bar. `"both"`: the time it resets and how long until then, `19:00 (2h14m)`, `Fri 10:00 (2d07h)`. `"clock"`: the time only. `"countdown"`: how long only. `"none"`: nothing. The countdown moves once a minute. |
 | `modelColors` | `true` | Draw the model's name in its family's colour: Haiku sand, Sonnet peach, Opus clay, Fable terracotta; any other model grey. `false`: all grey. |
 | `exportFile` | `""` | See [Export](#export). |
 | `exportCommand` | `""` | See [Export](#export). |

@@ -51,6 +51,13 @@
       "description": "Show the folder the session works in on the left of the footer.",
       "required": false,
       "default": true
+    },
+    "resetTime": {
+      "type": "string",
+      "title": "Reset time",
+      "description": "What follows each limit bar: \"both\" the time it resets and how long until then (\"19:00 (2h14m)\"), \"clock\" the time only, \"countdown\" how long only, \"none\" nothing.",
+      "required": false,
+      "default": "both"
     }
   }
 }
