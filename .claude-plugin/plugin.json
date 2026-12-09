@@ -8,6 +8,9 @@
   "version": "1.0.0",
   "description": "Fills the empty right of Claude Code's prompt footer: model, live effort, context fill and plan limits",
   "license": "MIT",
+  "network": {
+    "hosts": []
+  },
   "types": "./types/index.d.ts",
   "userConfig": {
     "exportFile": {

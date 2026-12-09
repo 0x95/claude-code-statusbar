@@ -12,6 +12,10 @@ const MODE = {
   props: { modes: [] },
 } as const
 
+// The mod's own status line text (model, effort, title, folder) is its data,
+// so the hook draws in its place without next(e): what is beneath is left
+// out on purpose, and the tests say so with keepsBeneath() false. Another
+// command's text is passed on whole.
 const statusLine = (text: string | null, isWorking = false, columns = 80) => ({
   plugin: 'statusbar',
   component: 'StatusLine',
@@ -283,6 +287,7 @@ test('the session title is drawn over the hint line, the rest is read', async ($
   await line.unmount()
 
   const none = await $.ui.mount(statusLine('Opus 5.5\thigh\t-') as any)
+  expect(await none.keepsBeneath()).toBe(false)
   expect(await none.find({ type: 'Text' })).toBeFalsy()
   await none.unmount()
 })
@@ -293,6 +298,7 @@ test('the title and the folder take the room beside the right column', async ($,
   await (await $.ui.mount(MODE as any)).unmount()
   const drawn = async (text: string, columns: number) => {
     const ui = await $.ui.mount(statusLine(`Opus 5.5\thigh\t${text}`, false, columns) as any)
+    expect(await ui.keepsBeneath()).toBe(false)
     const all = (await ui.find({ type: 'Text' }))?.text
     await ui.unmount()
     return all
@@ -315,6 +321,7 @@ for (const [options, drawn] of [
   test(`${JSON.stringify(options)}: ${drawn ?? 'nothing'} on the left`, { options }, async ($, on) => {
     engine(on, new Map(), [])
     const ui = await $.ui.mount(statusLine('Opus 5.5\thigh\tFix it\t/home/me/code/app', false, 200) as any)
+    expect(await ui.keepsBeneath()).toBe(false)
     expect((await ui.find({ type: 'Text' }))?.text).toBe(drawn)
     await ui.unmount()
   })
@@ -476,6 +483,7 @@ test('on Windows: the folder is shortened at its backslashes', async ($, on) => 
   const drawn = async (columns: number) => {
     const line = 'Opus 5.5\thigh\tTitle\tC:\\Users\\me\\Development\\.config\\projects\\statusbar'
     const ui = await $.ui.mount(statusLine(line, false, columns) as any)
+    expect(await ui.keepsBeneath()).toBe(false)
     const text = (await ui.find({ type: 'Text' }))?.text
     await ui.unmount()
     return text

@@ -30,7 +30,7 @@ Then restart Claude Code. Needs `jq` (`brew install jq`, `apt install jq`, or on
 
 On Windows, the status line command is the same: Claude Code runs it in Git Bash, which it needs there anyway. Paths are shortened at their backslashes, and `~` in `exportFile` is your user profile.
 
-The status line is how the mod learns the effort, the session's title and its folder: Claude Code reruns it whenever one changes, and the mod has no other way to read them. The mod draws only the title and the folder from it.
+The status line is how the mod learns the effort, the session's title and its folder: Claude Code reruns it whenever one changes, and the mod has no other way to read them. The mod draws only the title and the folder from it, in place of the status line, so it takes the status line over: it can't be combined with another status line command, and another mod drawing there is hidden while this one's output is shown. Any other output is drawn as Claude Code would.
 
 ## Options
 
