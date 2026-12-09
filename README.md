@@ -4,9 +4,7 @@ A small [Claude Code](https://code.claude.com) mod that puts useful info in the 
 
 ![screenshot](docs/screenshot.png)
 
-In a narrow terminal the right side gives things up instead of wrapping onto extra lines. The limits row first shortens the reset times to the countdown, then halves the bars, then drops the reset times, then the bars, and then the weekly limit. The model row drops the context's window, then the context, and then the effort.
-
-To know how much room it has, the mod counts the hint line under the prompt. Claude Code hands mods that line without its permission mode label, so the mod adds the label's width itself, from the English names Claude Code draws ("⏵⏵ auto mode on", "⏸ manual mode on"...). If your Claude Code draws them differently, in another language or under a new name, the right side can still be a few columns too wide and drop under the hint line. The mode is known from your last prompt or the end of the last turn. Until the first one, and for a mode it doesn't know, the mod counts the longest label. A mode changed with shift+tab is counted from the next prompt. Other things Claude Code adds to the footer, such as a pull request link or a notice, aren't counted.
+In a narrow terminal the right side drops details instead of wrapping onto more lines.
 
 ## Install
 
@@ -34,7 +32,13 @@ Then restart Claude Code. Needs `jq` (`brew install jq`, `apt install jq`, or on
 
 On Windows, the status line command is the same: Claude Code runs it in Git Bash, which it needs there anyway. Paths are shortened at their backslashes, and `~` in `exportFile` is your user profile.
 
-The status line is how the mod learns the effort, the session's title and its folder: Claude Code reruns it whenever one changes, and the mod has no other way to read them. The mod draws only the title and the folder from it, in place of the status line, so it takes the status line over: it can't be combined with another status line command, and another mod drawing there is hidden while this one's output is shown. Any other output is drawn as Claude Code would.
+## Limitations
+
+- **Status line:** the mod takes it over to read the effort, title and folder. You can't use another status line command, and another mod drawing there is hidden.
+- **Limits:** they show only with a Claude plan (not an API key), after the first response.
+- **Narrow terminal:** the width of the mode label ("⏵⏵ auto mode on") is taken from Claude Code's English text. In another language the right side can still wrap.
+- **Permission mode:** the mod learns it from your prompts, so a change with shift+tab counts from the next prompt.
+- **Other footer items:** a pull request link or a notice in the footer isn't counted and can push the right side down.
 
 ## Options
 
